@@ -127,7 +127,13 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // 表示用の数値整形。undefined/NaN でも落とさない（表示のために解析全体を落とさない）。
 const fx = (v, d) => (Number.isFinite(+v) ? (+v).toFixed(d) : '—');
-const jget = async u => { try { const r = await fetch(u); if (!r.ok) return null; return await r.json(); } catch (e) { return null; } };
+// GET は 4秒で諦める。応答が返らないリクエストが1本あると Promise.all が終わらず、busy のまま締切を過ぎて
+// 何も買わず何も記録しない（R2864 10/27 9時・R3261 11/29 12時。どちらも「締切が近いのでオッズを取り直します」で止まった）
+const jget = async (u, ms = 4000) => {
+  const ac = new AbortController(), tm = setTimeout(() => ac.abort(), ms);
+  try { const r = await fetch(u, { signal: ac.signal }); if (!r.ok) return null; return await r.json(); }
+  catch (e) { return null; } finally { clearTimeout(tm); }
+};
 const today = () => new Date().toLocaleDateString('sv-SE');
 
 // ---- 認証情報（URL → 保存済み の順で拾う）----
@@ -435,7 +441,10 @@ async function fetchOdds(sid, pets, combo, pool, unit, maxReq, stopAt = 0) {
     // 下見は購入の窓の手前で切り上げる。起動が締切3分前になり（2026/10/16〜）、全組を舐める下見が
     // 窓をまたぐと busy のまま本番の tick が走れず買い逃す。途中で止めた回は queue が残るので CO は書かない。
     if (stopAt && Date.now() >= stopAt) {
-      log(`R${sid}: 下見のオッズ取得を ${cut}組で止めました（購入の窓に入るため）`, '#888');
+      // 取りに行かなかった組は「誰も賭けていない」と区別できないので取り損ね扱い（未成立として買わない）
+      for (const c of queue) out.failed.add(`${c.i}-${c.j}-${c.k}`);
+      log(`R${sid}: オッズ取得を ${cut}組で止めました（${inBuyWindow() ? '締切直前のため・残りは取り損ね扱い' : '購入の窓に入るため'}）`,
+          inBuyWindow() ? '#ffb74d' : '#888');
       break;
     }
     if (cut >= maxReq) {
@@ -603,7 +612,8 @@ async function analyseTrifecta(sid, pets, combo, U_, unitsLeft, canBuy) {
   // 下見（締切まで時間がある回）は上限を外して全組舐める。そこで CO を確定させ、
   // 締切30秒前の本番では引いた BASE で早く打ち切れるようにする。
   const fullReq = canBuy ? CFG.ODDS_MAX_REQ : combo.length;
-  const stopAt = canBuy ? 0 : nextRaceTime() - (CFG.LEAD_SEC + 3) * 1000;
+  // 本番（窓の中）も締切3秒前で打ち切って、取れた分で買う（取れなかった組は取り損ね扱い）
+  const stopAt = canBuy ? nextRaceTime() - 3000 : nextRaceTime() - (CFG.LEAD_SEC + 3) * 1000;
   if (BASE >= U_) {
     oddsRaw = await fetchOdds(sid, pets, combo, P, U_, fullReq, stopAt);
   } else {
@@ -1298,6 +1308,7 @@ function emitSummary(pl, done, bought) {
 // ---- メインループ ----
 let busy = false, stopped = false, errors = 0;
 let LAST_NOBET = null;   // 窓の中で買わなかったレースの文脈（まとめ用）
+let NOFIND = null;       // 窓の中でレースが見つからなかったことを記録した締切時刻（1レース1回だけ出す）
 async function tick(force) {
   if (stopped || busy) { render(); return; }
   // 🛒 を押さないまま締切を過ぎた買い目は捨てる。放置すると PENDING が残り続け、
@@ -1322,7 +1333,13 @@ async function tick(force) {
   busy = true;
   try {
     const r = await findRace();
-    if (!r) { if (force) log('受付中のレースが見つかりません（締切済みかもしれません）', '#888'); }
+    if (!r) {
+      if (force) log('受付中のレースが見つかりません（締切済みかもしれません）', '#888');
+      else if (NOFIND !== nextRaceTime()) {          // 窓の中なのに見つからない＝API が答えていない。黙って買い逃さない
+        NOFIND = nextRaceTime();
+        log('締切前なのに受付中のレースが見つかりません（API の応答なし？）。締切まで取り直します', '#ffb74d');
+      }
+    }
     // force（今すぐ解析）でも「購入済み」は上書きしない。ここを抜けると
     // 1レースの口数上限を何度でも回避できてしまう。
     else if (ST.done[r.sid] && ST.done[r.sid].n > 0) {
