@@ -731,15 +731,17 @@ const OasisModel = (() => {
     let gamble = null;
     // 位置で決まる効果（20m以内にライバル・先頭から20m以内の2位以下・先頭の間・2位と50m以上）
     const pos = {}; for (const k of SIM_POS) pos[k] = [{}, 1];
+    const posNm = {}, phNm = [];             // 表示用（レース再現）: 位置効果の名前・フェーズの間だけ効く効果
     const dyn = new Set(S.pos_kinds || []), newPos = new Set(S.new_pos || []);
     let nz = 1, relief = 1;
     const rfx = [];                          // rating だけに効くスタミナ倍率（スタミナ評価）
     const recPh = [0, 0, 0];
     let recLow = null;
     let lstT = null;                         // 「残りスタミナN%以下で」の N（Python: horse_profile の lst_t）
-    const addPos = (kind, m, cm) => {
+    const addPos = (kind, m, cm, nm) => {
       for (const k of Object.keys(m)) pos[kind][0][k] = (pos[kind][0][k] == null ? 1 : pos[kind][0][k]) * m[k];
       pos[kind][1] *= cm;
+      if (nm) (posNm[kind] = posNm[kind] || []).push(nm);
     };
     const posCost = (m, desc) => {
       let cm = 1;
@@ -770,9 +772,9 @@ const OasisModel = (() => {
         const mm = {}; for (const k of Object.keys(m)) if (k !== 'stamina') mm[k] = m[k];
         avg(mm, S.lead_duty);
       }
-      else if (label === '二の脚') phase(m, '中盤', 2 / n);   // 中盤開始後200m＝中盤の最初の2区間（Python と同じ）
-      else if (sc === 'tail300') phase(m, '終盤', 3 / n);
-      else if (sc === 'phase' || (sc === 'conditional' && SIM_PH.includes(arg))) phase(m, arg, duty);
+      else if (label === '二の脚') { phase(m, '中盤', 2 / n); phNm.push([label, 1, 0, 2]); }   // 中盤開始後200m＝中盤の最初の2区間（Python と同じ）
+      else if (sc === 'tail300') { phase(m, '終盤', 3 / n); phNm.push([label, 2, -3, 3]); }
+      else if (sc === 'phase' || (sc === 'conditional' && SIM_PH.includes(arg))) { phase(m, arg, duty); phNm.push([label, SIM_PH.indexOf(arg), 0, 99]); }
       else if (sc === 'aptitude') { if (arg === dist || arg === track) avg(m, 1); }
       else if (sc === 'learned' || sc === 'same_species' || sc === 'variance') return;
       else avg(m, sc !== 'always' ? duty : 1);
@@ -796,7 +798,7 @@ const OasisModel = (() => {
       if (pp && newPos.has(pp.kind) && !dyn.has(pp.kind)) pp = null;   // 均すときは従来どおり
       if (pp) {
         const mm = Object.assign({}, pp.mult);
-        if (dyn.has(pp.kind)) { addPos(pp.kind, mm, pp.cost); continue; }
+        if (dyn.has(pp.kind)) { addPos(pp.kind, mm, pp.cost, p); continue; }
         avgCost(pp.kind, pp.cost);
         for (const k of Object.keys(m)) if (!(k in mm)) delete m[k];
         if (!Object.keys(m).length) continue;
@@ -833,7 +835,7 @@ const OasisModel = (() => {
             const mt = desc.match(/残りスタミナ(\d+(?:\.\d+)?)[%％]以下/);
             if (mt) lstT = Math.max(lstT == null ? 0 : lstT, parseFloat(mt[1]) / 100);
           }
-          addPos(kind, m, pcm); return;
+          addPos(kind, m, pcm, label); return;
         }
         avgCost(kind, pcm);
       }
@@ -893,7 +895,7 @@ const OasisModel = (() => {
     const st = [0, 1, 2].map(() => KS.map(k => base[k]));
     for (const [pi, m] of fx) KS.forEach((k, j) => { if (k in m) st[pi][j] *= m[k]; });
     for (const [pi, x] of rfx) st[pi][2] *= x;        // 初期スタミナ・消費（e）には入れない（Python と同じ）
-    return { st: st, c0: need / n, cost: cost, s0: Math.floor(sInt * e.stamina / base.stamina + 1e-9),
+    return { pos_nm: posNm, ph_nm: phNm, st: st, c0: need / n, cost: cost, s0: Math.floor(sInt * e.stamina / base.stamina + 1e-9),
              g_p: gamble ? gamble[0] : 0, g_m: KS.map(k => gamble ? (gamble[1][k] == null ? 1 : +gamble[1][k]) : 1),
              p_m: SIM_POS.map(kd => KS.map(k => pos[kd][0][k] == null ? 1 : pos[kd][0][k])),
              p_c: SIM_POS.map(kd => pos[kd][1]), nz: nz, relief: relief, rec_ph: recPh, rec_low: recLow || [0, 0],
@@ -956,6 +958,8 @@ const OasisModel = (() => {
     const muC = S.cost_mu + (S.cost_mu_n || 0) * Math.log(H);   // 少頭数ほど消費が少ない（Python: COST_FIELD）
     const want = opt && opt.want != null ? opt.want : null;
     const TR = want == null ? null : new Float64Array((nseg + 1) * H), SR = want == null ? null : new Float64Array((nseg + 1) * H);
+    const TM = want == null ? null : new Uint16Array(nseg * H);   // 区間ごとに発動していた位置効果（SIM_POS のビット）
+    const TQ = want == null ? null : new Float64Array(nseg * H), TF = want == null ? null : new Float64Array(nseg * H);   // 区間ごとの rating（効果込み）と疲労補正
     for (let it = 0; it < NS; it++) {
       RM.fill(1);
       const zr = sdR ? randn() : 0;            // 消費の乱数のレース共通ぶん（Python: COST_COMMON）
@@ -972,7 +976,7 @@ const OasisModel = (() => {
         if (inRace) HZ[h] = Math.exp(S.horse_sd * randn());
         if (rcK) UR[h] = ur + rcH * randn();
       }
-      if (TR) for (let h = 0; h < H; h++) { TR[h] = 0; SR[h] = Sv[h] / S0[h]; }
+      if (TR) { TM.fill(0); for (let h = 0; h < H; h++) { TR[h] = 0; SR[h] = Sv[h] / S0[h]; } }
       for (let k = 0; k < nseg; k++) {
         const pi = segPh[k];
         // フェーズの始めの順位でそのフェーズの消費が変わる（先頭ほど多い・同位置は pet_id 順）。Python: RANK_COST
@@ -1012,6 +1016,7 @@ const OasisModel = (() => {
                           pi === 1 && LOW[1][h] === 1, pi === 2 && LOW[2][h] === 1,
                           Sv[h] <= x.lowst_t * S0[h]];   // 残りスタミナ N%以下（Python: lst_tv）
             for (let q = 0; q < SIM_POS.length; q++) if (hasP[h][q] && cond[q]) {
+              if (TM) TM[k * H + h] |= 1 << q;
               for (let j = 0; j < 3; j++) mul[j] *= x.p_m[q][j];
               cmul *= x.p_c[q];
             }
@@ -1028,6 +1033,7 @@ const OasisModel = (() => {
           if (cMode === 'clamp' || cMode === 'clampdyn') C[h] = clampC(RF[h] * x.c0);
           let f0 = fatC ? fatX(Sv[h] / (fatC * (nseg - k))) : fat((Sv[h] - C[h] * remS[h][k]) / S0[h]);
           if (f0 < 1) f0 = 1 - (1 - f0) * x.relief;           // 苦痛慣れ・粘り腰
+          if (TQ) { TQ[k * H + h] = rRaw; TF[k * H + h] = f0; }
           const f = Math.pow(f0, S.f_exp);
           // 区間の乱数: 一様 ±seg_uni（Python: SEG_UNI）。無ければ正規 sd seg_noise
           DT[h] = S.seg_uni ? HZ[h] / (rv * f) * (1 + S.seg_uni * x.nz * (2 * randn.u() - 1))
@@ -1066,7 +1072,8 @@ const OasisModel = (() => {
       }
       win[a]++;
       if (want != null && (H >= 3 ? (a * H + b) * H + c3 : a) === want)
-        return { trace: { t: Array.from(TR), s: Array.from(SR), H: H, nseg: nseg, segM: S.seg_m || 100, segPh: segPh, run: it } };
+        return { trace: { t: Array.from(TR), s: Array.from(SR), m: Array.from(TM), r: Array.from(TQ), f: Array.from(TF), on: Array.from(ON), H: H, nseg: nseg, segM: S.seg_m || 100, segPh: segPh, run: it,
+                          kinds: SIM_POS, pos_nm: prof.map(x => x.pos_nm), ph_nm: prof.map(x => x.ph_nm), gamble: S.gamble || '勝負師' } };
       if (H >= 3) { const key = (a * H + b) * H + c3; combo.set(key, (combo.get(key) || 0) + 1); }
     }
     if (want != null) return { trace: null };
@@ -1108,7 +1115,10 @@ const OasisModel = (() => {
     const H = pets.length, top = sr.combo[0] || null, w1 = sr.win.indexOf(Math.max(...sr.win));
     const mode = top ? { want: (top.i * H + top.j) * H + top.k, order: [top.i, top.j, top.k], p: top.p }
                      : { want: w1, order: [w1], p: sr.win[w1] };
-    return { win: sr.win, combo: combo, mode: mode };
+    // 再現の切り替え用: シミュで多かった並び（上位3頭）を最大6つ。2頭以下なら勝ち馬ごと
+    const alts = top ? sr.combo.filter(c => c.p >= 0.005).slice(0, 6).map(c => ({ want: (c.i * H + c.j) * H + c.k, order: [c.i, c.j, c.k], p: c.p }))
+                     : sr.win.map((p, i) => ({ want: i, order: [i], p })).filter(a => a.p >= 0.005).sort((a, b) => b.p - a.p).slice(0, 6);
+    return { win: sr.win, combo: combo, mode: mode, alts: alts.length ? alts : [mode] };
   }
   // predictSim と同じ乱数で回し、mode.want の着順になった最初の1回を返す（見つからなければ null）
   function replaySim(pets, horses, dist, track, M, sid, want) {

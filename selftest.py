@@ -1060,7 +1060,7 @@ def regression_tests():
     _sgv = {d: rs_mod.horse_profile(dict(speed=100.0, power=100.0, stamina=100.0, equipment=_sg), d, '芝', oc.default_spec(), False)['fx'] for d in rs_mod.NSEG}
     check('P56 二の脚は中盤の最初の2区間だけに効く（距離ごと）',
           all(v == [(1, {'speed': 1.0 + 0.08 * 2.0 / rs_mod.NSEG[d][1]})] or abs(v[0][1]['speed'] - (1.0 + 0.08 * 2.0 / rs_mod.NSEG[d][1])) < 1e-9 for d, v in _sgv.items())
-          and "else if (label === '二の脚') phase(m, '中盤', 2 / n);" in _model_js,
+          and "else if (label === '二の脚') { phase(m, '中盤', 2 / n);" in _model_js,
           ' / '.join(f"{d} ×{v[0][1]['speed']:.4f}" for d, v in _sgv.items()))
     check('P52 3連単の口数にケリーを掛けない（期待値最大・1レース20口まで）',
           'TRI_KELLY: false,' in _ap and 'CFG.TRI_KELLY ? (D.kelly_fraction || 0.25) : 1e9' in _ap,

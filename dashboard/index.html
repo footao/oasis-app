@@ -56,7 +56,13 @@ td.tag { text-align: left; font-size: 12px; }
 .lg-buy { background: var(--buy); color: var(--buy-ink); }
 .lg-sleeve { background: var(--sleeve); color: var(--sleeve-ink); }
 .note { font-size: 12px; color: var(--muted); margin-top: 6px; }
-#repCv { display: block; width: 100%; margin-top: 8px; border-radius: 8px; }
+#repCv { display: block; width: 100%; margin-top: 8px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,.25); }
+.rep-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0 8px; }
+.rep-tab { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; font-size: 12px; max-width: 100%; }
+.rep-tab .rk { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--line); font-size: 11px; font-weight: 700; }
+.rep-tab .pp { color: var(--muted); font-variant-numeric: tabular-nums; }
+.rep-tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.rep-tab.on .rk { background: rgba(255,255,255,.25); } .rep-tab.on .pp { color: #e8eefc; }
 #repSeek { flex: 1 1 160px; min-width: 0; }
 @media (max-width: 600px) { th, td { padding: 5px 4px; font-size: 13px; } .hide-sm { display: none; } }
 </style>
@@ -100,16 +106,19 @@ td.tag { text-align: left; font-size: 12px; }
 
   <div class="panel" id="repPanel" hidden>
     <h2>レース再現</h2>
+    <div class="rep-tabs" id="repTabs" role="tablist" aria-label="再生する並び"></div>
     <div class="kv" id="repInfo"></div>
     <canvas id="repCv" aria-label="レース再現のアニメーション"></canvas>
     <div class="row" style="margin-top:8px">
       <button id="repPlay">▶ 再生</button>
       <button id="repRestart">最初から</button>
+      <select id="repUnit" aria-label="速さの表示"><option value="kmh">km/h</option><option value="rating">RATING</option></select>
       <select id="repSpeed" aria-label="再生速度"><option value="5">×5</option><option value="10" selected>×10</option><option value="20">×20</option></select>
       <input type="range" id="repSeek" min="0" max="1000" value="0" aria-label="再生位置">
       <span class="kv" id="repTime"></span>
     </div>
-    <div class="note">シミュレーションで一番多かった上位3頭の並びになった1回を再生しています（その展開のよくある1例で、実際のレースとは違います）。名前の下の線は残りスタミナ。</div>
+    <div class="note">上のタブはシミュレーションで多かった上位3頭の並び（％は全シミュ中の割合）。選んだ並びになった1回を再生します（その展開のよくある1例で、実際のレースとは違います）。
+      左の欄は早くゴールした順・数字は今の順位・緑の線は残りスタミナ。速さは km/h（そのレースの中での速さ。出走馬の平均 rating の馬が 60km/h）と RATING（効果込みの rating・疲れているときは ×疲労補正）を切り替えられます。馬の後ろのタグは発動中の効果（橙: 位置で発動・紫: フェーズで発動・金: 勝負師）。カメラは先頭集団を追い、大きく離れた馬は映しません。</div>
   </div>
 
   <div class="panel legend">
@@ -368,7 +377,7 @@ async function refresh() {
     const open = info.phase === 'betting';   // 受付中以外は単勝が最終オッズ、3連単プールは初期値で返る
     renderWin(pets, pr.win, open);
     $('winPanel').hidden = false;
-    setReplay(SID, pets, OasisModel.replaySim(pets, horses, dist, track, M, SID, pr.mode.want), pr.mode);
+    setReplay(SID, { pets, horses, dist, track, alts: pr.alts || [pr.mode] });
     const triOk = pets.length >= (M.min_field_trifecta || 8);
     view = { pets, combo: pr.combo, triOk, open, pool0: 0, sweep: null };
     $('triPanel').hidden = !triOk;
@@ -396,72 +405,199 @@ async function refresh() {
 }
 
 // ---- レース再現 ----
-// 区間ごとの通過時刻（シミュの単位。×6 でゲームの秒）から各時刻の位置を線形補間して描く
-const REP_SEC = 6;   // ゲームの1区間の秒 = 6 × 場の平均 rating ÷（rating × 疲労）。シミュの時間 × 6 が秒
-let rep = null;      // { sid, pets, tr, mode, t, playing, last, raf }
-function setReplay(sid, pets, tr, mode) {
-  if (!tr) { $('repPanel').hidden = true; rep && cancelAnimationFrame(rep.raf); rep = null; return; }
-  const same = rep && rep.sid === sid;
+// 区間ごとの通過時刻（シミュの単位。×6 でゲームの秒）から各時刻の位置を線形補間して描く。
+// カメラは先頭集団を追う（中継のように）。画面から大きく外れた馬は描かない
+const REP_SEC = 6;   // ゲームの1区間の秒 = 6 × 場の平均 rating ÷（rating × 疲労補正）。シミュの時間 × 6 が秒
+const KIND_JA = { duel: '競り合い', king: '王殺し', lead: '先頭', solo: '独走', lone: '孤影', low: '下位', over1: '追い抜かれ',
+                  over2: '追い抜かれ', hold1: '下位', hold2: '下位', lowst: 'スタミナ低下' };
+let rep = null;      // { sid, ctx, sel, tr, cache, t, playing, last, raf, cam }
+function setReplay(sid, ctx) {
+  const same = rep && rep.sid === sid && rep.ctx.alts.length === ctx.alts.length
+               && rep.ctx.alts.every((a, i) => a.want === ctx.alts[i].want);
   if (rep) cancelAnimationFrame(rep.raf);
-  const H = tr.H, fin = tr.t.slice(tr.nseg * H, (tr.nseg + 1) * H);
-  rep = { sid, pets, tr, mode, fin, end: Math.max(...fin) * REP_SEC + 1.5,
-          t: same ? rep.t : 0, playing: same ? rep.playing : false, last: 0, raf: 0 };
-  const nm = i => esc(pets[i].display_name || pets[i].name);
-  $('repInfo').innerHTML = `一番多かった並び <b>${mode.order.map(nm).join(' → ')}</b>（${pct(mode.p)}）・${tr.nseg * tr.segM}m`;
+  const prev = same ? rep : null;
+  rep = { sid, ctx, sel: prev ? prev.sel : 0, cache: prev ? prev.cache : new Map(), tr: null,
+          t: prev ? prev.t : 0, playing: prev ? prev.playing : false, last: 0, raf: 0, cam: null };
+  renderRepTabs();
+  if (!selectAlt(rep.sel, true)) { $('repPanel').hidden = true; return; }
   $('repPanel').hidden = false;
   if (rep.playing) repLoop(); else drawReplay();
 }
-function repPos(h, tau) {          // tau 時点の h の位置（m）
-  const { t, H, nseg, segM } = rep.tr;
-  if (tau >= t[nseg * H + h]) return nseg * segM;
+function altTrace(i) {
+  const a = rep.ctx.alts[i], c = rep.ctx;
+  if (!rep.cache.has(a.want)) rep.cache.set(a.want, OasisModel.replaySim(c.pets, c.horses, c.dist, c.track, M, rep.sid, a.want));
+  return rep.cache.get(a.want);
+}
+function selectAlt(i, keepTime) {
+  const tr = altTrace(i);
+  if (!tr) {
+    if (i === 0) return false;
+    status(`この並びになった回がシミュの中に見つかりませんでした`, true); return true;
+  }
+  const H = tr.H, fin = tr.t.slice(tr.nseg * H, (tr.nseg + 1) * H);
+  rep.sel = i; rep.tr = tr; rep.fin = fin; rep.cam = null;
+  rep.lanes = [...Array(H).keys()].sort((a, b) => fin[a] - fin[b]);       // 早くゴールした順に並べる
+  rep.end = Math.max(...fin) * REP_SEC + 1.5;
+  if (!keepTime) { rep.t = 0; }
+  const nm = k => esc(rep.ctx.pets[k].display_name || rep.ctx.pets[k].name);
+  const a = rep.ctx.alts[i];
+  $('repInfo').innerHTML = `再生中 <b>${a.order.map(nm).join(' → ')}</b>（シミュの ${pct(a.p)}）・${tr.nseg * tr.segM}m`;
+  [...$('repTabs').children].forEach((b, j) => { b.classList.toggle('on', j === i); b.setAttribute('aria-selected', j === i); });
+  return true;
+}
+function renderRepTabs() {
+  const nm = k => esc(rep.ctx.pets[k].display_name || rep.ctx.pets[k].name);
+  $('repTabs').innerHTML = rep.ctx.alts.map((a, i) =>
+    `<button class="rep-tab" role="tab" data-i="${i}"><span class="rk">${i + 1}</span>${a.order.map(nm).join('→')}<span class="pp">${pct(a.p, 0)}</span></button>`).join('');
+  [...$('repTabs').children].forEach(b => b.onclick = () => {
+    if (!rep) return;
+    cancelAnimationFrame(rep.raf);
+    if (selectAlt(+b.dataset.i, false)) { rep.playing = true; repLoop(); }
+  });
+}
+function repSeg(h, tau) {          // tau 時点で h が走っている区間（ゴール後は nseg）
+  const { t, H, nseg } = rep.tr;
+  if (tau >= t[nseg * H + h]) return nseg;
   let k = 0; while (k < nseg - 1 && t[(k + 1) * H + h] <= tau) k++;
+  return k;
+}
+function repPos(h, tau, k) {       // tau 時点の h の位置（m）
+  const { t, H, nseg, segM } = rep.tr;
+  if (k >= nseg) return nseg * segM;
   const a = t[k * H + h], b = t[(k + 1) * H + h];
   return segM * (k + Math.max(0, Math.min(1, (tau - a) / (b - a))));
 }
-function repSta(h, tau) {          // tau 時点の残りスタミナの割合（区間の終わりで更新）
-  const { t, s, H, nseg } = rep.tr;
-  let k = 0; while (k < nseg && t[(k + 1) * H + h] <= tau) k++;
-  return Math.max(0, s[k * H + h]);
+function repEffects(h, k) {        // その区間で発動している効果の名前 [名前, 種類]
+  const tr = rep.tr, out = [], seen = new Set();
+  if (k >= tr.nseg) return out;
+  const add = (n, c) => { if (n && !seen.has(n)) { seen.add(n); out.push([n, c]); } };
+  const m = tr.m[k * tr.H + h];
+  tr.kinds.forEach((kd, q) => { if (m & (1 << q)) ((tr.pos_nm[h] || {})[kd] || [KIND_JA[kd] || kd]).forEach(n => add(n, 'pos')); });
+  const pi = tr.segPh[k], k0 = tr.segPh.indexOf(pi), len = tr.segPh.lastIndexOf(pi) - k0 + 1, idx = k - k0;
+  for (const [n, ph, st, cnt] of (tr.ph_nm[h] || [])) {
+    if (ph !== pi) continue;
+    if (st >= 0 ? (idx >= st && idx < st + cnt) : idx >= len + st) add(n, 'ph');
+  }
+  if (tr.on[h]) add(tr.gamble, 'gold');
+  return out;
 }
-function drawReplay() {
-  if (!rep) return;
-  const cv = $('repCv'), css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
-  const { H, nseg, segM, segPh } = rep.tr, pets = rep.pets, total = nseg * segM;
-  const W = cv.clientWidth || 600, rowH = 26, top = 22, Hc = top + H * rowH + 6, dpr = window.devicePixelRatio || 1;
+const rrect = (c, x, y, w, h, r) => { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+                                   c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); };
+function drawReplay(dtFrame) {
+  if (!rep || !rep.tr) return;
+  const cv = $('repCv'), tr = rep.tr, pets = rep.ctx.pets;
+  const { H, nseg, segM, segPh } = tr, total = nseg * segM;
+  const W = cv.clientWidth || 600, narrow = W < 560;
+  const hudH = 40, mapH = 18, laneH = narrow ? 36 : 40, top = hudH + mapH + 6, Hc = top + H * laneH + 8, dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(Hc * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(Hc * dpr); cv.style.height = Hc + 'px'; }
   const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.fillStyle = v('--bg'); c.fillRect(0, 0, W, Hc);
-  const L = Math.min(150, Math.max(96, W * 0.24)), R = 12, X = m => L + (W - L - R) * m / total;
-  // フェーズの帯
-  const PH = ['序盤', '中盤', '終盤'];
-  for (let pi = 0; pi < 3; pi++) {
-    const k0 = segPh.indexOf(pi), k1 = segPh.lastIndexOf(pi) + 1;
-    if (k0 < 0) continue;
-    c.fillStyle = pi === 1 ? v('--panel') : v('--line'); c.globalAlpha = pi === 1 ? 1 : 0.35;
-    c.fillRect(X(k0 * segM), top, X(k1 * segM) - X(k0 * segM), H * rowH); c.globalAlpha = 1;
-    c.fillStyle = v('--muted'); c.font = '11px sans-serif'; c.textAlign = 'center';
-    c.fillText(PH[pi], (X(k0 * segM) + X(k1 * segM)) / 2, 14);
-  }
-  c.strokeStyle = v('--warn'); c.lineWidth = 2; c.beginPath(); c.moveTo(X(total), top - 4); c.lineTo(X(total), top + H * rowH); c.stroke();
-  const tau = rep.t / REP_SEC, pos = [...Array(H).keys()].map(h => repPos(h, tau));
+  const tau = rep.t / REP_SEC;
+  const segOf = [...Array(H).keys()].map(h => repSeg(h, tau)), pos = segOf.map((k, h) => repPos(h, tau, k));
   const done = h => tau >= rep.fin[h];
   const order = [...Array(H).keys()].sort((a, b) => (done(a) && done(b)) ? rep.fin[a] - rep.fin[b] : (pos[b] - pos[a]) || (rep.fin[a] - rep.fin[b]));
   const rank = new Array(H); order.forEach((h, r) => rank[h] = r + 1);
-  const gate = [...Array(H).keys()].sort((a, b) => (+pets[a].pet_id || 0) - (+pets[b].pet_id || 0));   // 枠は pet_id 順（ゲームの先頭判定と同じ）
-  gate.forEach((h, row) => {
-    const y = top + row * rowH + rowH / 2, hue = Math.round(360 * h / H);
-    if (row % 2) { c.fillStyle = v('--line'); c.globalAlpha = 0.25; c.fillRect(L, y - rowH / 2, W - L - R, rowH); c.globalAlpha = 1; }
-    const nm = String(pets[h].display_name || pets[h].name);
-    c.fillStyle = v('--text'); c.font = (rank[h] <= 3 ? '600 ' : '') + '12px sans-serif'; c.textAlign = 'left';
-    const lab = (done(h) ? `${rank[h]}着 ` : `${rank[h]}位 `) + nm;
-    c.fillText(lab.length > 14 ? lab.slice(0, 13) + '…' : lab, 4, y + 2);
-    const sw = L - 12, st = repSta(h, tau);          // 残りスタミナ
-    c.fillStyle = v('--line'); c.fillRect(4, y + 6, sw, 3);
-    c.fillStyle = st < 0.15 ? v('--warn') : v('--bar'); c.fillRect(4, y + 6, sw * Math.min(1, st), 3);
-    c.fillStyle = `hsl(${hue} 70% 50%)`; c.beginPath(); c.arc(X(pos[h]), y, 7, 0, 2 * Math.PI); c.fill();
-    c.strokeStyle = v('--panel'); c.lineWidth = 1.5; c.stroke();
-    if (done(h)) { c.fillStyle = v('--muted'); c.font = '11px sans-serif'; c.textAlign = 'right';
-      c.fillText((rep.fin[h] * REP_SEC).toFixed(1) + '秒', X(total) - 10, y + 4); }
+  // ---- カメラ: 先頭と3番手が入る幅（140〜320m）で、先頭を右寄りに置いて追う ----
+  const lead = pos[order[0]], third = pos[order[Math.min(2, H - 1)]];
+  // 位置は先頭にぴったり付ける（再生が速いと、ゆっくり追う方式では先頭が画面の外に出る）。幅の変化だけなめらかにする
+  const viewT = Math.min(320, Math.max(140, lead - third + 70));
+  rep.cam = (!rep.cam || !dtFrame) ? viewT : rep.cam + (viewT - rep.cam) * Math.min(1, dtFrame * 3);
+  const view = rep.cam, camR = Math.max(lead + view * 0.2, view * 0.8), camL = camR - view;
+  const L = narrow ? 118 : 196, R = 10, tw = W - L - R, X = m => L + tw * (m - camL) / (camR - camL);
+  // ---- 背景 ----
+  const g = c.createLinearGradient(0, 0, 0, Hc); g.addColorStop(0, '#0b1a12'); g.addColorStop(1, '#07110c');
+  c.fillStyle = g; c.fillRect(0, 0, W, Hc);
+  // HUD
+  const pi = segPh[Math.min(nseg - 1, segOf[order[0]])], PH = ['序盤', '中盤', '終盤'], PHC = ['#3d8bfd', '#f2a93b', '#ef5a6f'];
+  rrect(c, 8, 8, 52, 24, 12); c.fillStyle = segOf[order[0]] >= nseg ? '#9aa1ab' : PHC[pi]; c.fill();
+  c.fillStyle = '#fff'; c.font = '700 13px sans-serif'; c.textAlign = 'center'; c.fillText(segOf[order[0]] >= nseg ? 'ゴール' : PH[pi], 34, 25);
+  c.textAlign = 'left'; c.fillStyle = '#e8f5ec'; c.font = '700 15px sans-serif';
+  const leftM = Math.max(0, total - lead);
+  c.fillText(leftM > 0 ? `残り ${Math.ceil(leftM)}m` : '先頭ゴール', 70, 26);
+  c.fillStyle = '#9fd3b0'; c.font = '12px sans-serif';
+  if (!narrow) c.fillText(`先頭 ${String(pets[order[0]].display_name || pets[order[0]].name).slice(0, 12)}`, 180, 26);
+  c.textAlign = 'right'; c.fillStyle = '#e8f5ec'; c.font = '700 15px ui-monospace, monospace';
+  c.fillText(`${Math.min(rep.t, rep.end).toFixed(1)}秒`, W - 12, 26);
+  // ミニマップ（全体のどこを映しているか）
+  const my = hudH + 2, mx0 = 10, mw = W - 20;
+  rrect(c, mx0, my, mw, 10, 5); c.fillStyle = '#16301f'; c.fill();
+  for (let p = 0; p < 3; p++) { const k0 = segPh.indexOf(p), k1 = segPh.lastIndexOf(p) + 1;
+    c.fillStyle = PHC[p]; c.globalAlpha = 0.35; c.fillRect(mx0 + mw * k0 * segM / total, my + 3, mw * (k1 - k0) * segM / total, 4); c.globalAlpha = 1; }
+  c.strokeStyle = '#ffffffaa'; c.lineWidth = 1; rrect(c, mx0 + mw * Math.max(0, camL) / total, my - 1, mw * (Math.min(total, camR) - Math.max(0, camL)) / total, 12, 4); c.stroke();
+  rep.lanes.forEach((h, li) => { c.fillStyle = `hsl(${Math.round(360 * li / H)} 80% 60%)`; c.beginPath(); c.arc(mx0 + mw * pos[h] / total, my + 5, 2.5, 0, 7); c.fill(); });
+  // ---- 走路: 芝の縞（25m ごと・カメラと一緒に流れる）・距離の目印・フェーズの境目・ゴール ----
+  c.save(); c.beginPath(); c.rect(L, top, tw, H * laneH); c.clip();
+  for (let m = Math.floor(camL / 25) * 25; m < camR; m += 25) {
+    c.fillStyle = (Math.floor(m / 25) % 2) ? '#1d5a34' : '#22663b'; c.fillRect(X(m), top, X(m + 25) - X(m) + 1, H * laneH);
+  }
+  for (let li = 1; li < H; li++) { c.strokeStyle = '#ffffff22'; c.lineWidth = 1; c.beginPath(); c.moveTo(L, top + li * laneH); c.lineTo(W - R, top + li * laneH); c.stroke(); }
+  for (let m = Math.ceil(camL / 100) * 100; m <= camR; m += 100) {
+    if (m < 0 || m > total) continue;
+    c.strokeStyle = '#ffffff55'; c.setLineDash([4, 6]); c.beginPath(); c.moveTo(X(m), top); c.lineTo(X(m), top + H * laneH); c.stroke(); c.setLineDash([]);
+    if (m > 0 && m < total) { c.fillStyle = '#ffffffaa'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.fillText(`${m}m`, X(m), top + 10); }
+  }
+  for (let p = 1; p < 3; p++) { const m = segPh.indexOf(p) * segM;
+    if (m >= camL && m <= camR) { c.strokeStyle = PHC[p]; c.lineWidth = 2; c.beginPath(); c.moveTo(X(m), top); c.lineTo(X(m), top + H * laneH); c.stroke(); } }
+  if (total >= camL && total <= camR + 20) {                  // ゴール（市松模様）
+    const fx = X(total), sq = 6;
+    for (let y = top, i = 0; y < top + H * laneH; y += sq, i++) for (let j = 0; j < 2; j++) {
+      c.fillStyle = (i + j) % 2 ? '#111' : '#fff'; c.fillRect(fx + j * sq - sq, y, sq, sq);
+    }
+  }
+  // ---- 馬（カメラの外に大きく出た馬は描かない）----
+  rep.lanes.forEach((h, li) => {
+    const y = top + li * laneH + laneH / 2, hue = Math.round(360 * li / H), x = X(pos[h]);
+    if (pos[h] < camL - 15 || x > W + 30) return;
+    const k = segOf[h], effs = repEffects(h, k);
+    const vel = k < nseg ? segM / ((tr.t[(k + 1) * H + h] - tr.t[k * H + h]) * REP_SEC) : 0;
+    if (!done(h)) {                                          // 速さに応じた残像
+      const len = Math.min(40, vel * 0.8) * tw / (camR - camL);   // 0.8秒ぶんの残像
+      const tg = c.createLinearGradient(x - len, 0, x, 0); tg.addColorStop(0, `hsla(${hue},90%,60%,0)`); tg.addColorStop(1, `hsla(${hue},90%,65%,0.75)`);
+      c.fillStyle = tg; c.fillRect(x - len, y - 4, len, 8);
+    }
+    if (effs.length && !done(h)) { c.shadowColor = effs[0][1] === 'ph' ? '#c084fc' : '#ffb347'; c.shadowBlur = 16; }
+    c.fillStyle = `hsl(${hue} 80% 55%)`; c.beginPath(); c.arc(x, y, 10, 0, 7); c.fill(); c.shadowBlur = 0;
+    c.strokeStyle = '#fff'; c.lineWidth = 2; c.stroke();
+    c.fillStyle = '#fff'; c.font = '700 11px sans-serif'; c.textAlign = 'center'; c.fillText(String(rank[h]), x, y + 4);   // 今の順位（左の欄と同じ）
+    if (!done(h) && effs.length) {                            // 発動中の効果（馬の後ろに）
+      let ex = x - 16; c.font = '700 10px sans-serif'; c.textAlign = 'right';
+      for (const [n, cl] of effs.slice(0, 3)) {
+        const w = c.measureText(n).width + 10, bx = ex - w;
+        rrect(c, bx, y - 8, w, 16, 8); c.fillStyle = cl === 'ph' ? '#7c3aedcc' : cl === 'gold' ? '#b7791fdd' : '#ea580ccc'; c.fill();
+        c.fillStyle = '#fff'; c.fillText(n, ex - 5, y + 4); ex = bx - 4;
+      }
+    }
+  });
+  c.restore();
+  // ---- 左の情報欄（早くゴールした順）----
+  const lw = L - 8;
+  rep.lanes.forEach((h, li) => {
+    const y0 = top + li * laneH, hue = Math.round(360 * li / H), k = segOf[h], d = done(h), r = rank[h];
+    c.fillStyle = li % 2 ? '#0f2418' : '#12291c'; c.fillRect(4, y0 + 1, lw, laneH - 2);
+    c.fillStyle = `hsl(${hue} 80% 55%)`; c.fillRect(4, y0 + 1, 4, laneH - 2);
+    const medal = ['#f5c542', '#cfd6df', '#d08a4d'][r - 1];
+    c.fillStyle = medal || '#2c4a37'; c.beginPath(); c.arc(22, y0 + laneH / 2, 10, 0, 7); c.fill();
+    c.fillStyle = medal ? '#111' : '#cfe8d7'; c.font = '700 11px sans-serif'; c.textAlign = 'center'; c.fillText(String(r), 22, y0 + laneH / 2 + 4);
+    const name = String(pets[h].display_name || pets[h].name);
+    c.textAlign = 'left'; c.fillStyle = '#f2fbf5'; c.font = `${r <= 3 ? '700 ' : ''}12px sans-serif`;
+    c.fillText(name.length > (narrow ? 6 : 11) ? name.slice(0, narrow ? 5 : 10) + '…' : name, 37, y0 + 15);
+    c.font = '11px ui-monospace, monospace'; c.fillStyle = '#9fd3b0';
+    let sub;
+    if (d) sub = `${r}着 ${(rep.fin[h] * REP_SEC).toFixed(1)}秒`;
+    else {
+      const gap = pos[order[0]] - pos[h], gs = gap > 0.5 && !narrow ? `  -${gap.toFixed(0)}m` : '';
+      if (REP_UNIT === 'rating') {          // 効果込みの rating（レースをまたいでも比べられる）。疲れて落ちているときは補正も
+        const rt = tr.r[k * H + h], fa = tr.f[k * H + h];
+        sub = `R ${rt.toFixed(0)}` + (fa < 0.995 ? ` ×${fa.toFixed(2)}` : '') + gs;
+      } else {                               // このレースの中での速さ（60 × rating ÷ 場の平均 × 疲労）
+        sub = `${(segM / ((tr.t[(k + 1) * H + h] - tr.t[k * H + h]) * REP_SEC) * 3.6).toFixed(1)}km/h` + gs;
+      }
+    }
+    c.fillText(sub, 37, y0 + 29);
+    if (!narrow) {                                           // 残りスタミナ
+      const st = Math.max(0, tr.s[Math.min(k, nseg) * H + h]), bx = L - 52, bw = 40;
+      c.fillStyle = '#ffffff22'; c.fillRect(bx, y0 + 24, bw, 4);
+      c.fillStyle = st < 0.15 ? '#ef5a6f' : '#4ade80'; c.fillRect(bx, y0 + 24, bw * Math.min(1, st), 4);
+    }
   });
   $('repTime').textContent = `${Math.min(rep.t, rep.end).toFixed(1)}秒`;
   $('repSeek').value = String(Math.round(1000 * Math.min(1, rep.t / rep.end)));
@@ -472,19 +608,24 @@ function repLoop() {
   cancelAnimationFrame(rep.raf); rep.last = 0;
   const step = now => {
     if (!rep || !rep.playing) return;
-    if (rep.last) rep.t += (now - rep.last) / 1000 * (+$('repSpeed').value || 10);
+    const dt = rep.last ? (now - rep.last) / 1000 : 0;
+    rep.t += dt * (+$('repSpeed').value || 10);
     rep.last = now;
     if (rep.t >= rep.end) { rep.t = rep.end; rep.playing = false; }
-    drawReplay();
+    drawReplay(dt);
     if (rep.playing) rep.raf = requestAnimationFrame(step);
   };
   rep.raf = requestAnimationFrame(step);
 }
 $('repPlay').onclick = () => { if (!rep) return; if (rep.t >= rep.end) rep.t = 0; rep.playing = !rep.playing; rep.playing ? repLoop() : drawReplay(); };
-$('repRestart').onclick = () => { if (!rep) return; rep.t = 0; rep.playing = true; repLoop(); };
+$('repRestart').onclick = () => { if (!rep) return; rep.t = 0; rep.cam = null; rep.playing = true; repLoop(); };
 $('repSeek').oninput = e => { if (!rep) return; rep.t = rep.end * (+e.target.value) / 1000; drawReplay(); };
 window.addEventListener('resize', () => drawReplay());
-window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => drawReplay());
+// 速さの表示: km/h（そのレースの中での速さ）/ RATING（効果込みの rating。レースをまたいで比べられる）。このブラウザに覚える
+let REP_UNIT = 'kmh';
+try { REP_UNIT = localStorage.getItem(`${LS}_unit`) === 'rating' ? 'rating' : 'kmh'; } catch (e) {}
+$('repUnit').value = REP_UNIT;
+$('repUnit').onchange = e => { REP_UNIT = e.target.value; try { localStorage.setItem(`${LS}_unit`, REP_UNIT); } catch (e2) {} drawReplay(); };
 
 // 今の時刻から「次に走るレース」（last なら「最後に始まったレース」）の番号を見積もる。レースは JST 9/12/15/18/21/23時で、番号は1日に12ずつ進む
 // （10/27 9時 = R2864）。見積もりがずれても findOpen が先へ探して受付中のレースに合わせる
