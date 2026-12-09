@@ -487,6 +487,38 @@ def horse_profile(h, dist, track, spec, same_species, scope_tbl=None):
     return dict(base=base, fx=fx, cost=cost, gamble=gamble, pos=pos, nz=nz, rec=rec, relief=relief, rfx=rfx, s_int=s_int[0], lowst_t=(lst_t[0] or LOWST_T))
 
 
+CURSE_KEY = 'gear_leader_curse'
+# 2026/12/07 18時〜: 首位の呪いの判定が 0m → 25m に。持ち馬がいるレースだけ timeline に 25m の行が入り、
+# 0〜25m / 25〜100m に分かれる（時間・消費は長さに比例、疲労補正は残り (距離−25)/100 区間で引く。R3359〜 全区間 ±1.5% で一致）。
+# 0m の同着の並び（start_rank）も pet_id 順ではなくなった（ランダム）。
+
+
+def merge25(tl):
+    """25m の行を 25〜100m の行にまとめて、従来の 100m ごとの timeline にする（学習・答え合わせ用）。"""
+    if not tl or len(tl) < 3 or tl[1].get('meter') != 25:
+        return tl
+    a, b = tl[1], dict(tl[2])
+    if a.get('stamina_cost') is not None and b.get('stamina_cost') is not None:
+        b['stamina_cost'] = round(a['stamina_cost'] + b['stamina_cost'], 4)
+    for k in ('start_rank', 'start_position', 'fatigue_modifier', 'segment_start_meter'):
+        if k in a:
+            b[k] = a[k]
+    if a.get('activated_passives') is not None or b.get('activated_passives') is not None:
+        b['activated_passives'] = list(dict.fromkeys((a.get('activated_passives') or []) + (b.get('activated_passives') or [])))
+    return [tl[0], b] + tl[3:]
+
+
+def merge25_races(races):
+    """races の timeline を merge25 した浅いコピー（元のデータは変えない）。"""
+    out = []
+    for r in races:
+        hs = r.get('horses') or []
+        if any(len(h.get('timeline') or []) > 1 and h['timeline'][1].get('meter') == 25 for h in hs):
+            r = dict(r, horses=[dict(h, timeline=merge25(h.get('timeline'))) for h in hs])
+        out.append(r)
+    return out
+
+
 def _rc_group(n_horses):
     """少頭数（23時など）はレースの消費が 9〜20% 少ないので、K とレースの乱数を分けて当てる。"""
     return 'small' if n_horses <= 5 else 'normal'
@@ -637,7 +669,7 @@ class RaceSim:
     # ---- 学習: rating の式・消費のぶれ・失速の表 ----
     def fit(self, races):
         # 翌日以降に採取したレースは、ステータスが「その時点の今」に化けている（9/10〜12 の18レース）
-        races = [r for r in races if str(r.get('harvested_at', ''))[:10] <= str(r.get('race_date', ''))]
+        races = merge25_races([r for r in races if str(r.get('harvested_at', ''))[:10] <= str(r.get('race_date', ''))])
         # stale() で学習から外す版は前向き228Rで 3連単LL +0.010±0.003 と悪化（8月後半の28Rが減るため）→ 見張りの警告だけに使う
         X = {(d, pi): [] for d in NSEG for pi in range(3)}
         Y = {(d, pi): [] for d in NSEG for pi in range(3)}
@@ -853,7 +885,10 @@ class RaceSim:
         pc = np.array([x['p_c'] for x in rows])                              # H×種類
         has = [(j, ((pm[:, j] != 1.0).any(1) | (pc[:, j] != 1.0))[None, :]) for j in range(len(POS_KINDS))]
         has = [(j, m) for j, m in has if m.any()]
-        pid = np.array([x['pid'] for x in rows])
+        tb = rng.random((NS, H))                                             # 0m の同着の並び（12/07〜 ランダム。それまでは pet_id 順）
+        curse = np.array([CURSE_KEY in x['p_key'][POS_KINDS.index('lead')] for x in rows])
+        # 首位の呪いの持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける（呪いの判定は 25m から）
+        steps = ([(0, 0.0, 0.25), (0, 0.25, 0.75)] if curse.any() else [(0, 0.0, 1.0)]) + [(k, float(k), 1.0) for k in range(1, n)]
         on = rng.random((NS, H)) < np.array([x['g_p'] for x in rows])[None, :]   # 勝負師の抽選
         s = np.array([x['s0'] for x in rows], float)[None, :].repeat(NS, 0)
         s1 = np.array([math.floor(x['s0'] * x['g_m'][2]) for x in rows], float)[None, :].repeat(NS, 0)
@@ -879,11 +914,13 @@ class RaceSim:
         low_at = np.zeros((3, NS, H), bool)                                  # フェーズの始めに下位半分だったか
         rmul = np.ones((NS, H))
         rb = getattr(self, 'rank_beta', (0.0, 0.0))
-        for k, pi in enumerate(ph_of):
+        ln = 1.0
+        for q, (k, x0, ln_) in enumerate(steps):
+            pi, ln_prev, ln = ph_of[k], ln, ln_
             if not rcp and RANK_COST and H > 1 and (k == 0 or ph_of[k - 1] != pi) and rb[min(pi, 1)]:
                 # フェーズの始めの順位で、そのフェーズの消費が決まる（先頭ほど多い）。同位置は pet_id 順
                 rk_ = np.empty((NS, H), int)
-                np.put_along_axis(rk_, np.lexsort((np.broadcast_to(pid, (NS, H)), T), axis=1),
+                np.put_along_axis(rk_, np.lexsort((tb, T), axis=1),
                                   np.broadcast_to(np.arange(H), (NS, H)), 1)
                 rmul = np.exp(rb[min(pi, 1)] * (0.5 - rk_ / (H - 1)))
             if k > 0 and ph_of[k - 1] != pi and rph[:, pi].any():          # 「中盤突入時にスタミナを3%回復」
@@ -897,7 +934,7 @@ class RaceSim:
             elif COST_MODE in ('clamp', 'clampdyn'):
                 c = np.clip(rf * c0v, L['lo'], L['hi'])
             if FAT_EXACT:
-                x = s / (FAT_C[d] * (n - k))
+                x = s / (FAT_C[d] * (n - x0))
                 f = np.where(x >= 1.0, np.minimum(1.03, 1.0 + 0.02 * (x - 1.0)), np.maximum(0.65, 0.65 + 0.35 * x))
             else:
                 f = np.interp((s - c * rem[None, :, k]) / S0, self.FQX, self.FQY)
@@ -905,10 +942,9 @@ class RaceSim:
             mult = np.where(on[:, :, None], gm[None, :, :], 1.0)            # NS×H×3
             cmul = np.ones((NS, H))
             if has:   # 位置効果: 区間の始めの位置で判定（時間差 × 自分の速さで m に直す）
-                spd = SEG_M / dt
-                # 同じ位置（スタート直後は全頭 0m）なら pet_id の小さい馬が前と判定される
-                # （timeline の start_rank が 434レース全部で pet_id 順と一致。首位の呪いの1区間目の発動も 98/98 一致）
-                o = np.lexsort((np.broadcast_to(pid, (NS, H)), T), axis=1)
+                spd = SEG_M * ln_prev / dt
+                # 同じ位置（スタート直後は全頭 0m）の並びは 12/07 からランダム（それまでは pet_id 順だった）
+                o = np.lexsort((tb, T), axis=1)
                 lead_t = np.take_along_axis(T, o[:, :1], 1)
                 second = np.take_along_axis(T, o[:, 1:2], 1) if H > 1 else np.full((NS, 1), np.inf)
                 is_lead = np.arange(H)[None, :] == o[:, :1]
@@ -922,35 +958,35 @@ class RaceSim:
                 else:
                     near = np.full((NS, H), np.inf)
                 rank = np.empty((NS, H), int)                                  # 0 = 先頭（同位置は pet_id 順）
-                np.put_along_axis(rank, np.lexsort((np.broadcast_to(pid, (NS, H)), T), axis=1),
+                np.put_along_axis(rank, np.lexsort((tb, T), axis=1),
                                   np.broadcast_to(np.arange(H), (NS, H)), 1)
                 lower = rank + 1 > H / 2.0
                 if rank_prev is not None:
-                    last_drop = np.where(rank > rank_prev, k, last_drop)
+                    last_drop = np.where(rank > rank_prev, q, last_drop)
                 rank_prev = rank
                 if k == 0 or ph_of[k - 1] != pi:
                     low_at[pi] = lower
                 cond = {'duel': near * spd <= DUEL_M,
                         'king': ~is_lead & ((T - lead_t) * spd <= DUEL_M),
-                        'lead': is_lead,
+                        'lead': is_lead & ~curse[None, :] if (q == 0 and len(steps) > n) else is_lead,   # 呪いは 0m では判定しない
                         'solo': is_lead & (behind * spd >= SOLO_M),
                         'lone': near * spd >= SOLO_M,
                         'low': lower,
-                        'over1': last_drop == k,
-                        'over2': last_drop >= k - 1,
+                        'over1': last_drop == q,
+                        'over2': last_drop >= q - 1,
                         'hold1': low_at[1] if pi == 1 else np.zeros((NS, H), bool),
                         'hold2': low_at[2] if pi == 2 else np.zeros((NS, H), bool),
                         'lowst': s <= lst_tv * S0}
                 for j, hm in has:
                     a_ = hm & cond[POS_KINDS[j]]
                     if detail:
-                        act[pi][POS_KINDS[j]] = act[pi].get(POS_KINDS[j], 0) + a_.mean(0)
+                        act[pi][POS_KINDS[j]] = act[pi].get(POS_KINDS[j], 0) + a_.mean(0) * ln
                     mult = mult * np.where(a_[:, :, None], pm[None, :, j, :], 1.0)
                     cmul = cmul * np.where(a_, pc[None, :, j], 1.0)
             rr = np.maximum(np.einsum('nhj,hj->nh', mult, st[:, pi, :] * self.W[(d, pi)][0][None, :])
                             + self.W[(d, pi)][1], 1.0)
             nse = (1 + SEG_UNI * nzv * (2 * rng.random((NS, H)) - 1)) if SEG_UNI else 1 / (1 + SEG_NOISE * nzv * rng.standard_normal((NS, H)))
-            dt = hz / (rr ** V_EXP * f ** F_EXP) * nse * (rr ** V_EXP).mean(1, keepdims=True)   # 場の平均 rating 比（JS と同じ順）
+            dt = hz / (rr ** V_EXP * f ** F_EXP) * nse * (rr ** V_EXP).mean(1, keepdims=True) * ln   # 場の平均 rating 比 × 区間の長さ（JS と同じ順）
             T += dt
             if detail:
                 ph_dt[pi] += dt
@@ -964,7 +1000,7 @@ class RaceSim:
             elif COST_MODE == 'clampdyn':
                 c = np.clip(rf * c0v * np.einsum('nhj,hj->nh', mult, st[:, pi, :] * wc[None, :]) / craw[None, :, pi] * rmul,
                             L['lo'], L['hi'])
-            s = s - c * cm[None, :, k] * cmul
+            s = s - c * cm[None, :, k] * cmul * ln
         if self.horse_sd and not HORSE_IN_RACE:      # 1レース1頭ごとの調子のぶれ（区間の乱数だけでは自信過剰になる）
             T *= np.exp(self.horse_sd * rng.standard_normal((NS, H)))
         order = np.argsort(T, 1)

@@ -988,6 +988,8 @@ def regression_tests():
     import json as _json, math as _math, numpy as _np
     _rows = [_json.loads(l) for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'races.jsonl'), encoding='utf-8') if l.strip()]
     _rows = [r for r in _rows if r.get('race_date', '') >= '2026-08-20' and r.get('distance') in rs_mod.NSEG]
+    _raw25 = [r for r in _rows if int(r.get('schedule_id') or 0) >= 3359]   # 12/07 18時〜（首位の呪い 25m）
+    _rows = rs_mod.merge25_races(_rows)      # 25m の行は 100m の行にまとめて、従来の式で確かめる（P60 で分けたまま確かめる）
     _rc = rs_mod._fit_rc(_rows)
     _dev = []
     for r in _rows[-120:]:
@@ -1018,7 +1020,7 @@ def regression_tests():
     check('P55 1区間の時間は場の平均 rating 比（Python と JS の両方・フェーズ定数なし）',
           len(_q) > 1000 and abs(float(_np.median(_q)) - 6.0) < 0.01 and float(_np.median(_np.abs(_np.log(_q / 6.0)))) < 0.01
           and '* (rr ** V_EXP).mean(1, keepdims=True)' in _src and 'PHASE_K' not in _src
-          and 'DT[h] *= mR; T[h] += DT[h];' in _model_js and 'phk' not in _model_js,
+          and 'DT[h] *= mR * ln; T[h] += DT[h];' in _model_js and 'phk' not in _model_js,
           f'直近120R {len(_q)}区間: 秒×rating×疲労÷場の平均 = 中央 {float(_np.median(_q)):.3f}・ずれの中央 {100*float(_np.median(_np.abs(_np.log(_q/6.0)))):.2f}%')
     # P57: スタミナ消費 = FAT_C × clamp(rating ÷ 場の平均, 0.85, 1.15)（効果なしの区間で実データと一致）
     _bad = _n = 0
@@ -1036,7 +1038,7 @@ def regression_tests():
     check('P57 スタミナ消費は FAT_C × clamp(rating ÷ 場の平均)（Python と JS の両方）',
           _n > 1000 and _bad / _n < 0.01 and rs_mod.COST_EXACT
           and "c = np.clip(FAT_C[d] * rr / rr.mean(1, keepdims=True), L['lo'], L['hi'])" in open(rs_mod.__file__, encoding='utf-8').read()
-          and 'C[h] = clampC(fatC * RW[h] / mW); Sv[h] -= C[h] * cmS[h][k] * CMU[h];' in _model_js,
+          and 'C[h] = clampC(fatC * RW[h] / mW); Sv[h] -= C[h] * cmS[h][k] * CMU[h] * ln;' in _model_js,
           f'直近120R 効果なしの {_n} 区間で式とずれたのは {_bad}（{100 * _bad / max(_n, 1):.2f}%）')
     # P58: 区間の乱数は一様 ±1.5%（秒×rating×疲労÷(6×場の平均) − 1 が ±1.5% に収まり、尖度が一様分布の 1.8）
     _e = []
@@ -1055,6 +1057,34 @@ def regression_tests():
           and '(1 + SEG_UNI * nzv * (2 * rng.random((NS, H)) - 1))' in open(rs_mod.__file__, encoding='utf-8').read()
           and '(1 + S.seg_uni * x.nz * (2 * randn.u() - 1))' in _model_js,
           f'直近120R {len(_e)}区間: 99.5%点 {100 * float(_np.percentile(_e, 99.5)):.2f}%・尖度 {_ku:.2f}（一様 1.8・正規 3）')
+    # P60: 首位の呪いは 25m で判定（12/07 18時〜）。持ち馬がいるレースだけ 0〜25m / 25〜100m に分かれ、時間・消費は長さに比例、
+    #      疲労補正は残り (距離−25)/100 区間で引く。0m の同着の並びは pet_id 順ではなくなった
+    _p60 = [0, 0, 0, 0]   # レース数 / 25m の行の有無と呪い持ちの有無が合わない / 式とずれた区間 / 確かめた区間
+    for r in _raw25:
+        _tls = [h.get('timeline') or [] for h in r['horses']]
+        if not all(len(t) > 2 for t in _tls): continue
+        _p60[0] += 1
+        _cur = any((h.get('equipment') or {}).get('effect_key') == rs_mod.CURSE_KEY for h in r['horses'])
+        _p60[1] += _cur != (_tls[0][1]['meter'] == 25)
+        _D, _fc0 = _tls[0][-1]['meter'], rs_mod.FAT_C[r['distance']]
+        for k in (1, 2):
+            _sg = [tl[k] for tl in _tls]
+            _m = sum(x['rating'] for x in _sg) / len(_sg)
+            for tl, x in zip(_tls, _sg):
+                _L, _x0 = (x['meter'] - tl[k - 1]['meter']) / 100.0, tl[k - 1]['meter'] / 100.0
+                _xf = tl[k - 1]['stamina'] / (_fc0 * (_D / 100.0 - _x0))
+                _fe = min(1.03, 1 + 0.02 * (_xf - 1)) if _xf >= 1 else max(0.65, 0.65 + 0.35 * _xf)
+                _p60[3] += 1
+                _p60[2] += (abs((x['elapsed'] - tl[k - 1]['elapsed']) * x['rating'] * x['fatigue_modifier'] / (6 * _m * _L) - 1) > 0.016
+                            or abs(x['fatigue_modifier'] - _fe) > 0.0003)
+    check('P60 首位の呪いの判定は 25m から（最初の100mを 0〜25m / 25〜100m に分ける・0m の並びはランダム）',
+          _p60[0] >= 3 and _p60[1] == 0 and _p60[3] > 0 and _p60[2] <= _p60[3] * 0.01
+          and "steps = ([(0, 0.0, 0.25), (0, 0.25, 0.75)] if curse.any() else [(0, 0.0, 1.0)])" in _src
+          and "'lead': is_lead & ~curse[None, :] if (q == 0 and len(steps) > n) else is_lead" in _src
+          and 'o = np.lexsort((tb, T), axis=1)' in _src
+          and "const lead = h === i1 && !(split && qs === 0 && curse[h]);" in _model_js and 'pid[h] = randn.u();' in _model_js
+          and "ln = split && k === 0 ? (sub ? 0.75 : 0.25) : 1;" in _model_js,
+          f'12/07 18時〜 {_p60[0]}R: 25m の行と呪い持ちの不一致 {_p60[1]}・最初の2区間 {_p60[3]} で時間/疲労の式とずれ {_p60[2]}')
     # P56: 二の脚（中盤開始後200m）は中盤の最初の2区間だけ。短距離 2/4・マイル 2/6・中距離 2/8・長距離 2/10
     _sg = dict(item_type='equipment', effect_key='gear_second_gear', effect_value=8.0, effect_label='二の脚', effect_description='中盤開始後200mのスピードが8%上昇')
     _sgv = {d: rs_mod.horse_profile(dict(speed=100.0, power=100.0, stamina=100.0, equipment=_sg), d, '芝', oc.default_spec(), False)['fx'] for d in rs_mod.NSEG}
@@ -1077,7 +1107,7 @@ def regression_tests():
           rs_mod.FAT_EXACT and [round(_fc[d] * rs_mod.NSEG[d][0] + _fc[d] * sum(rs_mod.NSEG[d][1:]), 6)
                                 for d in ('短距離', 'マイル', '中距離', '長距離')] == [25, 40, 65, 80]
           and abs(min(1.03, 1 + 0.02 * (141 / (_fc['長距離'] * 25) - 1)) - 1.01525) < 1e-4
-          and 'fatC ? fatX(Sv[h] / (fatC * (nseg - k)))' in _model_js,
+          and 'fatC ? fatX(Sv[h] / (fatC * (nseg - x0)))' in _model_js and 'x = s / (FAT_C[d] * (n - x0))' in _src,
           'R2689 はなこ 1区間目: スタミナ141・残り25区間 → 1.0152（timeline と一致）')
     _pd = rs_mod.horse_profile(dict(name='t', speed=45, power=120, stamina=80, passive_skill='', passive_skill_2='',
                                     equipment={'effect_label': '泥啜り', 'effect_description': 'ダートでスタミナとパワーがそれぞれ3.1%上昇'}),

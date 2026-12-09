@@ -113,7 +113,7 @@ td.tag { text-align: left; font-size: 12px; }
       <button id="repPlay">▶ 再生</button>
       <button id="repRestart">最初から</button>
       <select id="repUnit" aria-label="速さの表示"><option value="kmh">km/h</option><option value="rating">RATING</option></select>
-      <select id="repSpeed" aria-label="再生速度"><option value="5">×5</option><option value="10" selected>×10</option><option value="20">×20</option></select>
+      <select id="repSpeed" aria-label="再生速度"><option value="5">×5</option><option value="10" selected>×10</option><option value="15">×15</option><option value="20">×20</option><option value="30">×30</option></select>
       <input type="range" id="repSeek" min="0" max="1000" value="0" aria-label="再生位置">
       <span class="kv" id="repTime"></span>
     </div>
@@ -544,22 +544,27 @@ function drawReplay(dtFrame) {
     }
   }
   // ---- 馬（カメラの外に大きく出た馬は描かない）----
+  // 馬は名前の札（最初の4文字）。札の右端が馬の位置。幅は全頭そろえる（一番長い札に合わせる）
+  const tag = h => Array.from(String(pets[h].display_name || pets[h].name)).slice(0, 4).join('');
+  c.font = '700 11px sans-serif';
+  const PW = Math.max(30, ...rep.lanes.map(h => c.measureText(tag(h)).width)) + 14, PH2 = 10;
   rep.lanes.forEach((h, li) => {
     const y = top + li * laneH + laneH / 2, hue = Math.round(360 * li / H), x = X(pos[h]);
     if (pos[h] < camL - 15 || x > W + 30) return;
     const k = segOf[h], effs = repEffects(h, k);
     const vel = k < nseg ? segM / ((tr.t[(k + 1) * H + h] - tr.t[k * H + h]) * REP_SEC) : 0;
-    if (!done(h)) {                                          // 速さに応じた残像
+    const xl = x - PW;                                        // 札の左端
+    if (!done(h)) {                                          // 速さに応じた残像（札の後ろに）
       const len = Math.min(40, vel * 0.8) * tw / (camR - camL);   // 0.8秒ぶんの残像
-      const tg = c.createLinearGradient(x - len, 0, x, 0); tg.addColorStop(0, `hsla(${hue},90%,60%,0)`); tg.addColorStop(1, `hsla(${hue},90%,65%,0.75)`);
-      c.fillStyle = tg; c.fillRect(x - len, y - 4, len, 8);
+      const tg = c.createLinearGradient(xl - len, 0, xl, 0); tg.addColorStop(0, `hsla(${hue},90%,60%,0)`); tg.addColorStop(1, `hsla(${hue},90%,65%,0.75)`);
+      c.fillStyle = tg; c.fillRect(xl - len, y - 4, len + 4, 8);
     }
     if (effs.length && !done(h)) { c.shadowColor = effs[0][1] === 'ph' ? '#c084fc' : '#ffb347'; c.shadowBlur = 16; }
-    c.fillStyle = `hsl(${hue} 80% 55%)`; c.beginPath(); c.arc(x, y, 10, 0, 7); c.fill(); c.shadowBlur = 0;
-    c.strokeStyle = '#fff'; c.lineWidth = 2; c.stroke();
-    c.fillStyle = '#fff'; c.font = '700 11px sans-serif'; c.textAlign = 'center'; c.fillText(String(rank[h]), x, y + 4);   // 今の順位（左の欄と同じ）
-    if (!done(h) && effs.length) {                            // 発動中の効果（馬の後ろに）
-      let ex = x - 16; c.font = '700 10px sans-serif'; c.textAlign = 'right';
+    rrect(c, xl, y - PH2, PW, PH2 * 2, PH2); c.fillStyle = `hsl(${hue} 75% 42%)`; c.fill(); c.shadowBlur = 0;
+    c.strokeStyle = ['#f5c542', '#e5e9ef', '#d08a4d'][rank[h] - 1] || '#ffffffcc'; c.lineWidth = rank[h] <= 3 ? 2.5 : 1.5; c.stroke();   // 1〜3位は金・銀・銅の縁
+    c.fillStyle = '#fff'; c.font = '700 11px sans-serif'; c.textAlign = 'center'; c.fillText(tag(h), xl + PW / 2, y + 4);
+    if (!done(h) && effs.length) {                            // 発動中の効果（札の後ろに）
+      let ex = xl - 6; c.font = '700 10px sans-serif'; c.textAlign = 'right';
       for (const [n, cl] of effs.slice(0, 3)) {
         const w = c.measureText(n).width + 10, bx = ex - w;
         rrect(c, bx, y - 8, w, 16, 8); c.fillStyle = cl === 'ph' ? '#7c3aedcc' : cl === 'gold' ? '#b7791fdd' : '#ea580ccc'; c.fill();

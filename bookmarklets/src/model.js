@@ -920,7 +920,11 @@ const OasisModel = (() => {
     // 位置効果を持つ馬と種類（Python: has）
     const hasP = prof.map(x => SIM_POS.map((_, j) => x.p_m[j].some(v => v !== 1) || x.p_c[j] !== 1));
     const anyP = hasP.some(a => a.some(Boolean));
-    const pid = horses.map(h => +h.pet_id || 0);
+    // 0m の同着の並びは 12/07 からランダム（それまでは pet_id 順）。回ごとに引き直す
+    const pid = new Float64Array(H);
+    // 首位の呪いの判定は 0m → 25m（12/07〜）。持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける（Python: steps）
+    const curse = prof.map(x => ((x.pos_nm || {}).lead || []).includes('首位の呪い'));
+    const split = curse.some(Boolean);
     const rkB = S.rank_beta || [0, 0], rOrd = [...Array(horses.length).keys()], RM = new Float64Array(horses.length);
     // 1区間の消費 = clamp(乱数 × c0 × 発動中の実効ステの比, 下限, 上限)（Python: COST_MODE='clampdyn'）
     const L = (M.stamina_cost_law || {})[dist] || { lo: 0, hi: Infinity };
@@ -972,13 +976,15 @@ const OasisModel = (() => {
         ON[h] = x.g_p > 0 && randn() < S.gamble_z ? 1 : 0;      // 勝負師の抽選（5%）
         Sv[h] = ON[h] ? Math.floor(x.s0 * x.g_m[2]) : x.s0;
         S0[h] = Math.max(Sv[h], 1);
-        T[h] = 0; DT[h] = 1; RU[h] = 0;
+        T[h] = 0; DT[h] = 1; RU[h] = 0; pid[h] = randn.u();
         if (inRace) HZ[h] = Math.exp(S.horse_sd * randn());
         if (rcK) UR[h] = ur + rcH * randn();
       }
       if (TR) { TM.fill(0); for (let h = 0; h < H; h++) { TR[h] = 0; SR[h] = Sv[h] / S0[h]; } }
-      for (let k = 0; k < nseg; k++) {
-        const pi = segPh[k];
+      let qs = -1, ln = 1;
+      for (let k = 0; k < nseg; k++) for (let sub = 0; sub < (split && k === 0 ? 2 : 1); sub++) {
+        const pi = segPh[k], lnP = ln, x0 = k + (sub ? 0.25 : 0);
+        ln = split && k === 0 ? (sub ? 0.75 : 0.25) : 1; qs++;
         // フェーズの始めの順位でそのフェーズの消費が変わる（先頭ほど多い・同位置は pet_id 順）。Python: RANK_COST
         if (!rcK && H > 1 && (k === 0 || segPh[k - 1] !== pi) && rkB[Math.min(pi, 1)]) {
           rOrd.sort((a, b) => (T[a] - T[b]) || (pid[a] - pid[b]));
@@ -995,7 +1001,7 @@ const OasisModel = (() => {
           ord.sort((a, b) => (T[a] - T[b]) || (pid[a] - pid[b]));
           for (let r = 0; r < H; r++) RK[ord[r]] = r;
           for (let h = 0; h < H; h++) {
-            if (k > 0 && RK[h] > RKP[h]) DROP[h] = k;
+            if (qs > 0 && RK[h] > RKP[h]) DROP[h] = qs;
             RKP[h] = RK[h];
             if (k === 0 || segPh[k - 1] !== pi) LOW[pi][h] = RK[h] + 1 > H / 2 ? 1 : 0;
           }
@@ -1006,13 +1012,13 @@ const OasisModel = (() => {
           let cmul = 1;
           if (anyP && hasP[h].some(Boolean)) {
             // 区間の始めの位置で判定（時間差 × 自分の速さで m に直す。Python と同じ近似）
-            const spd = S.seg_m / DT[h];
+            const spd = S.seg_m * lnP / DT[h];
             let near = Infinity;
             for (let o = 0; o < H; o++) if (o !== h) near = Math.min(near, Math.abs(T[o] - T[h]));
-            const lead = h === i1;
+            const lead = h === i1 && !(split && qs === 0 && curse[h]);   // 呪いは 0m では判定しない
             const cond = [near * spd <= S.duel_m, !lead && (T[h] - t1) * spd <= S.duel_m,
                           lead, lead && (t2 - T[h]) * spd >= S.solo_m,
-                          near * spd >= S.solo_m, RK[h] + 1 > H / 2, DROP[h] === k, DROP[h] >= k - 1,
+                          near * spd >= S.solo_m, RK[h] + 1 > H / 2, DROP[h] === qs, DROP[h] >= qs - 1,
                           pi === 1 && LOW[1][h] === 1, pi === 2 && LOW[2][h] === 1,
                           Sv[h] <= x.lowst_t * S0[h]];   // 残りスタミナ N%以下（Python: lst_tv）
             for (let q = 0; q < SIM_POS.length; q++) if (hasP[h][q] && cond[q]) {
@@ -1031,7 +1037,7 @@ const OasisModel = (() => {
           const rv = Math.pow(rRaw, S.v_exp);
           // 疲労補正は「この先を走り切ったときの見込みの余り ÷ 初期スタミナ」で引く（Python と同じ）
           if (cMode === 'clamp' || cMode === 'clampdyn') C[h] = clampC(RF[h] * x.c0);
-          let f0 = fatC ? fatX(Sv[h] / (fatC * (nseg - k))) : fat((Sv[h] - C[h] * remS[h][k]) / S0[h]);
+          let f0 = fatC ? fatX(Sv[h] / (fatC * (nseg - x0))) : fat((Sv[h] - C[h] * remS[h][k]) / S0[h]);
           if (f0 < 1) f0 = 1 - (1 - f0) * x.relief;           // 苦痛慣れ・粘り腰
           if (TQ) { TQ[k * H + h] = rRaw; TF[k * H + h] = f0; }
           const f = Math.pow(f0, S.f_exp);
@@ -1045,21 +1051,21 @@ const OasisModel = (() => {
             const r = (st[0] * wcv[0] * mul[0] + st[1] * wcv[1] * mul[1] + st[2] * wcv[2] * mul[2]) / crw[h][pi];
             C[h] = clampC(RF[h] * x.c0 * r * RM[h]);
           }
-          Sv[h] -= C[h] * cmS[h][k] * cmul;
+          Sv[h] -= C[h] * cmS[h][k] * cmul * ln;
         }
         // 消費 = FAT_C × clamp(rating ÷ 全頭の rating の平均, 0.85, 1.15) × 消費の倍率（Python: COST_EXACT）
         if (cEx) {
           let mW = 0;
           for (let h = 0; h < H; h++) mW += RW[h];
           mW /= H;
-          for (let h = 0; h < H; h++) { C[h] = clampC(fatC * RW[h] / mW); Sv[h] -= C[h] * cmS[h][k] * CMU[h]; }
+          for (let h = 0; h < H; h++) { C[h] = clampC(fatC * RW[h] / mW); Sv[h] -= C[h] * cmS[h][k] * CMU[h] * ln; }
         }
         // 1区間の時間は場の平均 rating 比（ゲームは 6 × 全頭の rating の平均 ÷ 自分の rating）。全頭の区間が終わってから進める（Python と同じ）
         let mR = 0;
         for (let h = 0; h < H; h++) mR += RR[h];
         mR /= H;
-        for (let h = 0; h < H; h++) { DT[h] *= mR; T[h] += DT[h]; }
-        if (TR) for (let h = 0; h < H; h++) { TR[(k + 1) * H + h] = T[h]; SR[(k + 1) * H + h] = Sv[h] / S0[h]; }
+        for (let h = 0; h < H; h++) { DT[h] *= mR * ln; T[h] += DT[h]; }
+        if (TR && x0 + ln === k + 1) for (let h = 0; h < H; h++) { TR[(k + 1) * H + h] = T[h]; SR[(k + 1) * H + h] = Sv[h] / S0[h]; }
       }
       // 1レース1頭ごとの調子のぶれ（区間の乱数だけだと自信過剰になる）
       if (S.horse_sd && !inRace) for (let h = 0; h < H; h++) T[h] *= Math.exp(S.horse_sd * randn());

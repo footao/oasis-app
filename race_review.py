@@ -21,7 +21,7 @@ PH = ('序盤', '中盤', '終盤')
 
 def actual(h):
     """timeline → フェーズごとのタイム・rating、終わりのスタミナ、最小の疲労補正、フェーズごとの発動（キー: 区間数）。"""
-    tl = h.get('timeline') or []
+    tl = rs.merge25(h.get('timeline') or [])      # 首位の呪いの 25m の行は 0〜100m にまとめる
     t, r, act = [0.0] * 3, [[], [], []], [defaultdict(int) for _ in range(3)]
     fmin = 9.0
     for a, b in zip(tl, tl[1:]):
