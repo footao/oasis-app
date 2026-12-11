@@ -279,6 +279,7 @@ def horse_profile(h, dist, track, spec, same_species, scope_tbl=None):
     # 初期スタミナはゲームと同じく倍率を掛けるたびに切り捨てる（timeline 2,689頭で一致 83.5% → 98.7%。
     # 最後に1回だと調和の加護持ちなどで1多くなり、ギリギリ持つ馬を「持つ」と見ていた: R2805 cry 2026/10/22）
     s_int = [float(h['stamina'])]
+    rocket = [1.0]                    # ロケットスタートの序盤のスピード倍率（12/10 23時〜 25m から。0〜25m には掛けない）
     lst_t = [None]                    # 「残りスタミナN%以下で」の N（25% と 30% がある。全部 30% で発動させると 25%版の終盤の発動 予想54% / 実際37%）
 
     def add_pos(kind, m, cm, key, desc=''):
@@ -331,7 +332,10 @@ def horse_profile(h, dist, track, spec, same_species, scope_tbl=None):
         elif sc == 'tail300':
             phase(m, '終盤', 3.0 / n)
         elif sc == 'phase' or (sc == 'conditional' and _phase_idx(arg) is not None):
+            n_fx = len(fx)
             phase(m, arg, duty)             # 「中盤で下位半分なら」なども、その区間にだけ
+            if label == 'ロケットスタート' and len(fx) > n_fx and fx[-1][0] == 0:
+                rocket[0] *= fx[-1][1].get('speed', 1.0)
         elif sc == 'aptitude':
             if arg in (dist, track):
                 avg(m, 1.0)
@@ -484,7 +488,7 @@ def horse_profile(h, dist, track, spec, same_species, scope_tbl=None):
             item_clause(label if j == 0 else '', t, str(it.get('effect_key') or '') if j == 0 else '')
     for k in base:
         base[k] = max(base[k], 1.0)
-    return dict(base=base, fx=fx, cost=cost, gamble=gamble, pos=pos, nz=nz, rec=rec, relief=relief, rfx=rfx, s_int=s_int[0], lowst_t=(lst_t[0] or LOWST_T))
+    return dict(base=base, fx=fx, cost=cost, gamble=gamble, pos=pos, nz=nz, rec=rec, relief=relief, rfx=rfx, s_int=s_int[0], lowst_t=(lst_t[0] or LOWST_T), rocket=rocket[0])
 
 
 CURSE_KEY = 'gear_leader_curse'
@@ -652,7 +656,7 @@ class RaceSim:
                              p_key=[pf['pos'][kd][2] for kd in POS_KINDS],
                              nz=pf['nz'], relief=pf['relief'], rec_ph=[sum(x for q, _, x in pf['rec'] if q == pi) for pi in range(3)],
                              rec_low=next(([t, x] for q, t, x in pf['rec'] if q is None), [0.0, 0.0]),
-                             lowst_t=pf['lowst_t']))
+                             lowst_t=pf['lowst_t'], rocket=pf['rocket']))
         return dict(dist=dist, track=track, rows=rows)
 
     def inputs(self, r):
@@ -887,8 +891,11 @@ class RaceSim:
         has = [(j, m) for j, m in has if m.any()]
         tb = rng.random((NS, H))                                             # 0m の同着の並び（12/07〜 ランダム。それまでは pet_id 順）
         curse = np.array([CURSE_KEY in x['p_key'][POS_KINDS.index('lead')] for x in rows])
-        # 首位の呪いの持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける（呪いの判定は 25m から）
-        steps = ([(0, 0.0, 0.25), (0, 0.25, 0.75)] if curse.any() else [(0, 0.0, 1.0)]) + [(k, float(k), 1.0) for k in range(1, n)]
+        rk = np.array([x['rocket'] for x in rows])
+        # 首位の呪い（12/07〜）かロケットスタート（12/10 23時〜）の持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける
+        # （どちらも 25m から。timeline にも持ち馬がいるレースだけ 25m の行が入る）
+        steps = ([(0, 0.0, 0.25), (0, 0.25, 0.75)] if curse.any() or (rk != 1.0).any() else [(0, 0.0, 1.0)]) + [(k, float(k), 1.0) for k in range(1, n)]
+        st0 = st[:, 0, :] / np.c_[rk, np.ones(H), np.ones(H)]               # 0〜25m（ロケットスタートなし）
         on = rng.random((NS, H)) < np.array([x['g_p'] for x in rows])[None, :]   # 勝負師の抽選
         s = np.array([x['s0'] for x in rows], float)[None, :].repeat(NS, 0)
         s1 = np.array([math.floor(x['s0'] * x['g_m'][2]) for x in rows], float)[None, :].repeat(NS, 0)
@@ -983,7 +990,8 @@ class RaceSim:
                         act[pi][POS_KINDS[j]] = act[pi].get(POS_KINDS[j], 0) + a_.mean(0) * ln
                     mult = mult * np.where(a_[:, :, None], pm[None, :, j, :], 1.0)
                     cmul = cmul * np.where(a_, pc[None, :, j], 1.0)
-            rr = np.maximum(np.einsum('nhj,hj->nh', mult, st[:, pi, :] * self.W[(d, pi)][0][None, :])
+            stp = st0 if (q == 0 and len(steps) > n) else st[:, pi, :]
+            rr = np.maximum(np.einsum('nhj,hj->nh', mult, stp * self.W[(d, pi)][0][None, :])
                             + self.W[(d, pi)][1], 1.0)
             nse = (1 + SEG_UNI * nzv * (2 * rng.random((NS, H)) - 1)) if SEG_UNI else 1 / (1 + SEG_NOISE * nzv * rng.standard_normal((NS, H)))
             dt = hz / (rr ** V_EXP * f ** F_EXP) * nse * (rr ** V_EXP).mean(1, keepdims=True) * ln   # 場の平均 rating 比 × 区間の長さ（JS と同じ順）

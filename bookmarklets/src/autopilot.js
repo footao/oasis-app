@@ -28,7 +28,8 @@ try {
   if (window.__oasisAutopilotClock) clearInterval(window.__oasisAutopilotClock);
 } catch (e) {}
 const CFG = {
-  RACE_HOURS: [9, 12, 15, 18, 21, 23],   // 開催時刻（時）
+  RACE_HOURS: [9, 11, 13, 15, 17, 19],   // 開催時刻（時）。2026/12/11〜 2時間おき
+  WEEKEND_HOURS: [21, 23],               // 土日だけの種族限定杯（第七・第八レース）
   RACE_MINUTE: 0,
   // 締切の何秒前から解析・購入するか。遅いほど直前のオッズで買えるが、
   // 解析が締切をまたぐと買い逃す。実測の所要時間は購入まとめの「解析 N.Ns」で見る。
@@ -283,9 +284,14 @@ function render() {
     `<span style="color:${x.c || '#aaa'}">${esc(x.m)}</span>`).join('<br>')
     || '<span style="color:#666">（待機中）</span>';
 }
+// その日の開催時刻（土日は種族限定杯の21・23時が増える）
+function raceHours(day) {
+  const we = day.getDay() === 0 || day.getDay() === 6;
+  return we ? CFG.RACE_HOURS.concat(CFG.WEEKEND_HOURS) : CFG.RACE_HOURS;
+}
 function nextRaceTime() {
   const now = new Date();
-  for (let d = 0; d < 2; d++) for (const h of CFG.RACE_HOURS) {
+  for (let d = 0; d < 2; d++) for (const h of raceHours(new Date(now.getFullYear(), now.getMonth(), now.getDate() + d))) {
     const t = new Date(now); t.setDate(now.getDate() + d); t.setHours(h, CFG.RACE_MINUTE, 0, 0);
     if (t > now) return t;
   }

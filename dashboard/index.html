@@ -632,18 +632,20 @@ try { REP_UNIT = localStorage.getItem(`${LS}_unit`) === 'rating' ? 'rating' : 'k
 $('repUnit').value = REP_UNIT;
 $('repUnit').onchange = e => { REP_UNIT = e.target.value; try { localStorage.setItem(`${LS}_unit`, REP_UNIT); } catch (e2) {} drawReplay(); };
 
-// 今の時刻から「次に走るレース」（last なら「最後に始まったレース」）の番号を見積もる。レースは JST 9/12/15/18/21/23時で、番号は1日に12ずつ進む
-// （10/27 9時 = R2864）。見積もりがずれても findOpen が先へ探して受付中のレースに合わせる
-// shortcut: 開催時刻・番号の進み方は 10月の実績から決め打ち。ゲーム側で変わったら SLOTS / ANCHOR を直す
-const SLOTS = [9, 12, 15, 18, 21, 23], PER_DAY = 12, ANCHOR = { sid: 2864, day: Date.UTC(2026, 9, 27) };
+// 今の時刻から「次に走るレース」（last なら「最後に始まったレース」）の番号を見積もる。レースは JST 9〜19時の2時間おき（12/11〜）、
+// 土日は種族限定杯の21・23時が増える。12/11 9時 = R3436（時刻変更で番号が飛んだ）。見積もりがずれても findOpen が先へ探して受付中のレースに合わせる
+// shortcut: 番号が1日12ずつ進むのは変更前の実績。変更後の進み方は未確認なので、数日分の番号が出たら PER_DAY / ANCHOR を直す
+const PER_DAY = 12, ANCHOR = { sid: 3436, day: Date.UTC(2026, 11, 11) };
+const slotsOf = day => [0, 6].includes(new Date(day).getUTCDay()) ? [9, 11, 13, 15, 17, 19, 21, 23] : [9, 11, 13, 15, 17, 19];
 function estimateSid(now, last) {
   const j = new Date(now + 9 * 3600e3);                       // JST の日付・時刻を UTC の欄で読む
   const h = j.getUTCHours();
   let day = Date.UTC(j.getUTCFullYear(), j.getUTCMonth(), j.getUTCDate());
+  const SLOTS = slotsOf(day);
   let slot = last ? SLOTS.filter(s => s <= h).length - 1      // last: もう始まった最後のレース
                   : SLOTS.findIndex(s => h < s);              // 既定: まだ始まっていない最初のレース
-  if (!last && slot < 0) { slot = 0; day += 864e5; }         // 23時を過ぎたら翌日の9時
-  if (last && slot < 0) { slot = SLOTS.length - 1; day -= 864e5; }   // 9時より前なら前日の23時
+  if (!last && slot < 0) { slot = 0; day += 864e5; }         // 最後のレースを過ぎたら翌日の9時
+  if (last && slot < 0) { day -= 864e5; slot = slotsOf(day).length - 1; }   // 9時より前なら前日の最後
   return ANCHOR.sid + PER_DAY * Math.round((day - ANCHOR.day) / 864e5) + slot;
 }
 // 開くレースを決める: 受付中のレースがあればそれ（見積もりから10レース先まで）。
@@ -652,6 +654,7 @@ function estimateSid(now, last) {
 const OPEN_MIN = 60;
 async function findOpen(now) {
   const j = new Date(now + 9 * 3600e3), m = j.getUTCHours() * 60 + j.getUTCMinutes();
+  const SLOTS = slotsOf(Date.UTC(j.getUTCFullYear(), j.getUTCMonth(), j.getUTCDate()));
   const nextStart = (SLOTS.find(h => m < h * 60) ?? SLOTS[0] + 24) * 60;
   const opened = nextStart - m <= OPEN_MIN + 10;             // 時計のずれに10分の余裕
   const next = estimateSid(now), prev = estimateSid(now, true);
@@ -685,8 +688,13 @@ $('go').onclick = () => {
 };
 $('url').addEventListener('keydown', e => { if (e.key === 'Enter') $('go').click(); });
 $('refresh').onclick = () => refresh();
-// 番号は1日12ずつ進むが、使うのは最初の6つ（9〜23時）だけ。残り6つ（夜中）は欠番なので飛ばす
-const stepSid = (sid, dir) => { do sid += dir; while (((sid - ANCHOR.sid) % PER_DAY + PER_DAY) % PER_DAY >= SLOTS.length); return sid; };
+// 番号は1日12ずつ進むが、使うのはその日のレースの数（平日6・土日8）だけ。残りは欠番なので飛ばす
+const stepSid = (sid, dir) => {
+  const off = s => ((s - ANCHOR.sid) % PER_DAY + PER_DAY) % PER_DAY;
+  const dayOf = s => ANCHOR.day + Math.floor((s - ANCHOR.sid) / PER_DAY) * 864e5;
+  do sid += dir; while (off(sid) >= slotsOf(dayOf(sid)).length);
+  return sid;
+};
 $('prev').onclick = () => { if (SID > 0) setSid(stepSid(SID, -1)); };
 $('next').onclick = () => setSid(stepSid(SID, 1));
 $('more').onclick = () => { showN += 20; renderTri(); };

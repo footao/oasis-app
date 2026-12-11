@@ -766,6 +766,7 @@ const OasisModel = (() => {
       fx.push([pi, mm]);
     };
     const lowL = new Set(S.lowst_labels || []), leadL = new Set(S.lead_labels || []);
+    let rocket = 1;                          // ロケットスタートの序盤のスピード倍率（12/10 23時〜 25m から。Python: rocket）
     const put = (m, sc, arg, duty, label) => {
       if (lowL.has(label) || sc === 'lowst') avg(m, S.lowst_duty);
       else if (leadL.has(label) || sc === 'lead') {
@@ -774,7 +775,11 @@ const OasisModel = (() => {
       }
       else if (label === '二の脚') { phase(m, '中盤', 2 / n); phNm.push([label, 1, 0, 2]); }   // 中盤開始後200m＝中盤の最初の2区間（Python と同じ）
       else if (sc === 'tail300') { phase(m, '終盤', 3 / n); phNm.push([label, 2, -3, 3]); }
-      else if (sc === 'phase' || (sc === 'conditional' && SIM_PH.includes(arg))) { phase(m, arg, duty); phNm.push([label, SIM_PH.indexOf(arg), 0, 99]); }
+      else if (sc === 'phase' || (sc === 'conditional' && SIM_PH.includes(arg))) {
+        const nf = fx.length;
+        phase(m, arg, duty); phNm.push([label, SIM_PH.indexOf(arg), 0, 99]);
+        if (label === 'ロケットスタート' && fx.length > nf && fx[fx.length - 1][0] === 0) rocket *= fx[fx.length - 1][1].speed || 1;
+      }
       else if (sc === 'aptitude') { if (arg === dist || arg === track) avg(m, 1); }
       else if (sc === 'learned' || sc === 'same_species' || sc === 'variance') return;
       else avg(m, sc !== 'always' ? duty : 1);
@@ -899,7 +904,7 @@ const OasisModel = (() => {
              g_p: gamble ? gamble[0] : 0, g_m: KS.map(k => gamble ? (gamble[1][k] == null ? 1 : +gamble[1][k]) : 1),
              p_m: SIM_POS.map(kd => KS.map(k => pos[kd][0][k] == null ? 1 : pos[kd][0][k])),
              p_c: SIM_POS.map(kd => pos[kd][1]), nz: nz, relief: relief, rec_ph: recPh, rec_low: recLow || [0, 0],
-             lowst_t: lstT || (S.lowst_t == null ? 0.3 : S.lowst_t) };
+             lowst_t: lstT || (S.lowst_t == null ? 0.3 : S.lowst_t), rocket: rocket };
   }
 
   function simInputs(horses, dist, track, M) {
@@ -922,9 +927,9 @@ const OasisModel = (() => {
     const anyP = hasP.some(a => a.some(Boolean));
     // 0m の同着の並びは 12/07 からランダム（それまでは pet_id 順）。回ごとに引き直す
     const pid = new Float64Array(H);
-    // 首位の呪いの判定は 0m → 25m（12/07〜）。持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける（Python: steps）
+    // 首位の呪い（12/07〜）とロケットスタート（12/10 23時〜）は 25m から。持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける（Python: steps）
     const curse = prof.map(x => ((x.pos_nm || {}).lead || []).includes('首位の呪い'));
-    const split = curse.some(Boolean);
+    const split = curse.some(Boolean) || prof.some(x => x.rocket !== 1);
     const rkB = S.rank_beta || [0, 0], rOrd = [...Array(horses.length).keys()], RM = new Float64Array(horses.length);
     // 1区間の消費 = clamp(乱数 × c0 × 発動中の実効ステの比, 下限, 上限)（Python: COST_MODE='clampdyn'）
     const L = (M.stamina_cost_law || {})[dist] || { lo: 0, hi: Infinity };
@@ -1033,7 +1038,8 @@ const OasisModel = (() => {
             Sv[h] = Math.min(Sv[h] + S0[h] * x.rec_low[1], S0[h]); RU[h] = 1;
           }
           const w = W[pi], st = x.st[pi];
-          const rRaw = Math.max(st[0] * w[0] * mul[0] + st[1] * w[1] * mul[1] + st[2] * w[2] * mul[2] + w[3], 1);
+          const sp0 = split && qs === 0 ? st[0] / x.rocket : st[0];   // 0〜25m はロケットスタートなし
+          const rRaw = Math.max(sp0 * w[0] * mul[0] + st[1] * w[1] * mul[1] + st[2] * w[2] * mul[2] + w[3], 1);
           const rv = Math.pow(rRaw, S.v_exp);
           // 疲労補正は「この先を走り切ったときの見込みの余り ÷ 初期スタミナ」で引く（Python と同じ）
           if (cMode === 'clamp' || cMode === 'clampdyn') C[h] = clampC(RF[h] * x.c0);

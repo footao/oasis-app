@@ -6,7 +6,8 @@ rem  トークンは不要。guild と user だけ。
 rem
 rem  【重要】当日中に回すこと。翌日以降だとステータスが「今」の値に化ける。
 rem  出力は harvest.log（.gitignore 済み）。
-rem  --stop-after-misses 30: 欠番が10連続＝その日の最新レースに到達。無駄打ちを減らす。
+rem  --stop-after-misses 60: 12/11 の時刻変更から日をまたぐと番号が約40飛ぶ（12/10 23時 R3397 → 12/11 9時 R3436）。
+rem    30 だと飛んだ先まで届かず、毎回 R3398 から空振りしていた。
 rem ============================================================
 setlocal
 set PY=C:\Users\hizik\AppData\Local\Python\pythoncore-3.14-64\python.exe
@@ -17,7 +18,7 @@ set USER_ID=613283912105590784
 cd /d "%REPO%" || exit /b 1
 echo(>> harvest.log
 echo ===== %DATE% %TIME% =====>> harvest.log
-"%PY%" harvest_results.py --guild %GUILD% --user %USER_ID% --forward --count 30 --stop-after-misses 30 >> harvest.log 2>&1
+"%PY%" harvest_results.py --guild %GUILD% --user %USER_ID% --forward --count 80 --stop-after-misses 60 >> harvest.log 2>&1
 set RC=%ERRORLEVEL%
 rem 影の運用: シミュレータの予想を記録して bot と比べる（買い方には使わない）。結果は shadow_report.txt
 "%PY%" shadow_sim.py >> shadow.log 2>&1

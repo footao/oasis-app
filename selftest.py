@@ -1064,7 +1064,9 @@ def regression_tests():
         _tls = [h.get('timeline') or [] for h in r['horses']]
         if not all(len(t) > 2 for t in _tls): continue
         _p60[0] += 1
-        _cur = any((h.get('equipment') or {}).get('effect_key') == rs_mod.CURSE_KEY for h in r['horses'])
+        _cur = any((h.get('equipment') or {}).get('effect_key') == rs_mod.CURSE_KEY for h in r['horses']) or (
+            int(r['schedule_id']) >= 3397 and any({(h.get('equipment') or {}).get('effect_key'), h.get('passive_skill'), h.get('passive_skill_2')}
+                                                & {'gear_rocket_start', 'rocket_start'} for h in r['horses']))   # 12/10 23時〜 ロケットスタートも 25m から
         _p60[1] += _cur != (_tls[0][1]['meter'] == 25)
         _D, _fc0 = _tls[0][-1]['meter'], rs_mod.FAT_C[r['distance']]
         for k in (1, 2):
@@ -1077,9 +1079,11 @@ def regression_tests():
                 _p60[3] += 1
                 _p60[2] += (abs((x['elapsed'] - tl[k - 1]['elapsed']) * x['rating'] * x['fatigue_modifier'] / (6 * _m * _L) - 1) > 0.016
                             or abs(x['fatigue_modifier'] - _fe) > 0.0003)
-    check('P60 首位の呪いの判定は 25m から（最初の100mを 0〜25m / 25〜100m に分ける・0m の並びはランダム）',
+    check('P60 首位の呪い・ロケットスタートは 25m から（最初の100mを 0〜25m / 25〜100m に分ける・0m の並びはランダム）',
           _p60[0] >= 3 and _p60[1] == 0 and _p60[3] > 0 and _p60[2] <= _p60[3] * 0.01
-          and "steps = ([(0, 0.0, 0.25), (0, 0.25, 0.75)] if curse.any() else [(0, 0.0, 1.0)])" in _src
+          and "steps = ([(0, 0.0, 0.25), (0, 0.25, 0.75)] if curse.any() or (rk != 1.0).any() else [(0, 0.0, 1.0)])" in _src
+          and "stp = st0 if (q == 0 and len(steps) > n) else st[:, pi, :]" in _src
+          and 'const sp0 = split && qs === 0 ? st[0] / x.rocket : st[0];' in _model_js
           and "'lead': is_lead & ~curse[None, :] if (q == 0 and len(steps) > n) else is_lead" in _src
           and 'o = np.lexsort((tb, T), axis=1)' in _src
           and "const lead = h === i1 && !(split && qs === 0 && curse[h]);" in _model_js and 'pid[h] = randn.u();' in _model_js
