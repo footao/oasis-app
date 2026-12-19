@@ -633,10 +633,10 @@ $('repUnit').value = REP_UNIT;
 $('repUnit').onchange = e => { REP_UNIT = e.target.value; try { localStorage.setItem(`${LS}_unit`, REP_UNIT); } catch (e2) {} drawReplay(); };
 
 // 今の時刻から「次に走るレース」（last なら「最後に始まったレース」）の番号を見積もる。レースは JST 9〜19時の2時間おき（12/11〜）、
-// 土日は種族限定杯の21・23時が増える。12/11 9時 = R3436（時刻変更で番号が飛んだ）。見積もりがずれても findOpen が先へ探して受付中のレースに合わせる
+// 12/19〜 21・23時も毎日。12/11 9時 = R3436（時刻変更で番号が飛んだ）。見積もりがずれても findOpen が先へ探して受付中のレースに合わせる
 // shortcut: 番号が1日12ずつ進むのは変更前の実績。変更後の進み方は未確認なので、数日分の番号が出たら PER_DAY / ANCHOR を直す
 const PER_DAY = 12, ANCHOR = { sid: 3436, day: Date.UTC(2026, 11, 11) };
-const slotsOf = day => [0, 6].includes(new Date(day).getUTCDay()) ? [9, 11, 13, 15, 17, 19, 21, 23] : [9, 11, 13, 15, 17, 19];
+const slotsOf = () => [9, 11, 13, 15, 17, 19, 21, 23];   // 12/19〜 第七・第八（21・23時）も毎日
 function estimateSid(now, last) {
   const j = new Date(now + 9 * 3600e3);                       // JST の日付・時刻を UTC の欄で読む
   const h = j.getUTCHours();
@@ -688,7 +688,7 @@ $('go').onclick = () => {
 };
 $('url').addEventListener('keydown', e => { if (e.key === 'Enter') $('go').click(); });
 $('refresh').onclick = () => refresh();
-// 番号は1日12ずつ進むが、使うのはその日のレースの数（平日6・土日8）だけ。残りは欠番なので飛ばす
+// 番号は1日12ずつ進むが、使うのは最初の8つ（9〜23時）だけ。残りは欠番なので飛ばす
 const stepSid = (sid, dir) => {
   const off = s => ((s - ANCHOR.sid) % PER_DAY + PER_DAY) % PER_DAY;
   const dayOf = s => ANCHOR.day + Math.floor((s - ANCHOR.sid) / PER_DAY) * 864e5;

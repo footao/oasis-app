@@ -28,8 +28,7 @@ try {
   if (window.__oasisAutopilotClock) clearInterval(window.__oasisAutopilotClock);
 } catch (e) {}
 const CFG = {
-  RACE_HOURS: [9, 11, 13, 15, 17, 19],   // 開催時刻（時）。2026/12/11〜 2時間おき
-  WEEKEND_HOURS: [21, 23],               // 土日だけの種族限定杯（第七・第八レース）
+  RACE_HOURS: [9, 11, 13, 15, 17, 19, 21, 23],   // 開催時刻（時）。12/11〜 2時間おき、12/19〜 第七・第八（21・23時）も毎日
   RACE_MINUTE: 0,
   // 締切の何秒前から解析・購入するか。遅いほど直前のオッズで買えるが、
   // 解析が締切をまたぐと買い逃す。実測の所要時間は購入まとめの「解析 N.Ns」で見る。
@@ -180,6 +179,7 @@ const mNum = (k, d) => (M && M[k] != null ? +M[k]
                         : (M && M.defaults && M.defaults[k] != null ? +M.defaults[k] : d));
 const safeP = () => mNum('safe_p_min', CFG.SAFE_P_MIN);
 let PENDING = null;   // 承認待ちの買い目
+let PRED = null;      // 下見で計算した予想（{key, winP, combo, …}）。窓の中で使い回す
 
 // ---- アーム（自動購入の予約）----
 // token はレースごとに失効するので、リンクを貼った時点で「次の1レースぶん」だけ
@@ -284,14 +284,9 @@ function render() {
     `<span style="color:${x.c || '#aaa'}">${esc(x.m)}</span>`).join('<br>')
     || '<span style="color:#666">（待機中）</span>';
 }
-// その日の開催時刻（土日は種族限定杯の21・23時が増える）
-function raceHours(day) {
-  const we = day.getDay() === 0 || day.getDay() === 6;
-  return we ? CFG.RACE_HOURS.concat(CFG.WEEKEND_HOURS) : CFG.RACE_HOURS;
-}
 function nextRaceTime() {
   const now = new Date();
-  for (let d = 0; d < 2; d++) for (const h of raceHours(new Date(now.getFullYear(), now.getMonth(), now.getDate() + d))) {
+  for (let d = 0; d < 2; d++) for (const h of CFG.RACE_HOURS) {
     const t = new Date(now); t.setDate(now.getDate() + d); t.setHours(h, CFG.RACE_MINUTE, 0, 0);
     if (t > now) return t;
   }
@@ -487,6 +482,28 @@ async function analyseRace(sid, info, canBuy) {
 
   // 装備・お守りの**加算**ぶん（SP+25 など）は API の speed に既に入っている。
   // ここで掛けるのは**倍率**だけ（Python: parse_unified と同じ切り分け）。
+  // 予想（シミュレーション）はオッズに依らないので、下見で計算した結果を締切直前に使い回す。
+  // 締切13秒前の窓ではオッズの取り直しと購入だけにする（12/16・12/17 に窓の中でページが止まって買い逃した）。
+  const pkey = sid + '|' + JSON.stringify(pets, (k, v) => /odd|pool|bet|unit|amount|vote|rank|phase/i.test(k) ? undefined : v);
+  const triOk = n >= (M.min_field_trifecta || 8);
+  if (PRED && PRED.key === pkey) {
+    log(`R${sid}: 予想は下見の計算を使います（再計算なし）`, '#888');
+  } else {
+    const t0 = Date.now();
+    PRED = Object.assign({ key: pkey }, predictRace(sid, pets, dist, track, triOk));
+    PRED.ms = Date.now() - t0;
+  }
+  const { winP, combo, model, ridgeWin, ridgeCombo } = PRED;
+  // 比較用: 従来モデル（Ridge）の単勝上位5頭と3連単上位10組
+  const nmOf = i => pets[i].display_name || pets[i].name;
+  const rw = ridgeWin.map((p, i) => ({ n: nmOf(i), p: p })).sort((a, b) => b.p - a.p).slice(0, 5);
+  const rc = ridgeCombo.slice(0, 10).map(c => ({ n: [nmOf(c.i), nmOf(c.j), nmOf(c.k)], p: c.p }));
+  const winOn = CFG.WIN_ON || !triOk;
+  return analyseBets(sid, pets, n, dist, track, canBuy, triOk, winP, combo, model, rw, rc, winOn);
+}
+
+// 予想（オッズに依らない部分）。analyseRace から呼び、結果は PRED に取っておく
+function predictRace(sid, pets, dist, track, triOk) {
   const fxSkipped = [];
   const horses = OasisModel.racePets(pets, M, dist, track, fxSkipped);   // ダッシュボードと共通
   if (fxSkipped.length) {
@@ -510,7 +527,6 @@ async function analyseRace(sid, info, canBuy) {
   // 7頭以下のレースに3連単は無い。組のシミュレーション自体を回さない
   // （Python の analyze も need_combo=tri_ok で同じことをしている）。
   // このレースで買えるのは単勝だけなので、WIN_ON を切っていても単勝は出す。
-  const triOk = n >= (M.min_field_trifecta || 8);
   const ridgeCombo = triOk ? OasisModel.simulateTrifecta(
     base, OasisModel.horseSigmas(horses, M.tri_sigma, M), CFG.N_SIM, 42).combo : [];
   // 2026/10/07〜 予想は区間シミュレータ（race_sim.py と同じ計算）。Ridge は比較用に記録だけ。
@@ -525,12 +541,11 @@ async function analyseRace(sid, info, canBuy) {
     log(`R${sid}: 予想は区間シミュレータ（本命 ${nm(ts)} ${fx(winP[ts] * 100, 0)}%`
         + ` / 従来モデルの本命 ${nm(tr)} ${fx(ridgeWin[tr] * 100, 0)}%）`, '#888');
   }
-  // 比較用: 従来モデル（Ridge）の単勝上位5頭と3連単上位10組
-  const nmOf = i => pets[i].display_name || pets[i].name;
-  const rw = ridgeWin.map((p, i) => ({ n: nmOf(i), p: p })).sort((a, b) => b.p - a.p).slice(0, 5);
-  const rc = ridgeCombo.slice(0, 10).map(c => ({ n: [nmOf(c.i), nmOf(c.j), nmOf(c.k)], p: c.p }));
-  const winOn = CFG.WIN_ON || !triOk;
+  return { winP, combo, model, ridgeWin, ridgeCombo };
+}
 
+// オッズを取って買い目を決める（analyseRace の後半）
+async function analyseBets(sid, pets, n, dist, track, canBuy, triOk, winP, combo, model, rw, rc, winOn) {
   const U_ = M.stake_unit || 10000;
   // 使える金額 = min(1レースの上限, 1日の残り)。3連単はそこから口数に直して渡す。
   const raceLeft = Math.max(0, Math.min(CFG.RACE_BUDGET, CFG.DAILY_BUDGET - ST.spent));
@@ -1337,8 +1352,12 @@ async function tick(force) {
   // 「締切まで LEAD_SEC 以内」かつ「まだ締切前」の窓でだけ動かす。
   if (!force && (left > CFG.LEAD_SEC || left <= 0)) { render(); return; }
   busy = true;
+  window.__oasisHB = Date.now();               // 窓の中で tick が動いた時刻（自動購入の runner が読む）
+  const tw = Date.now(), inWin = inBuyWindow();
+  if (inWin && !force) log(`窓に入りました（締切まで ${left.toFixed(1)}s）`, '#888');
   try {
     const r = await findRace();
+    if (inWin && !force) log(`レース確認 ${((Date.now() - tw) / 1000).toFixed(1)}s`, '#888');
     if (!r) {
       if (force) log('受付中のレースが見つかりません（締切済みかもしれません）', '#888');
       else if (NOFIND !== nextRaceTime()) {          // 窓の中なのに見つからない＝API が答えていない。黙って買い逃さない
@@ -1490,5 +1509,8 @@ try {
     // そのまま解析時間の目減りになるので、LEAD_SEC=13 なら1秒間隔で見る。
     window.__oasisAutopilotTimer = setInterval(() => tick(false), 1000);
   }
+  // ページ内のタイマーが止まっても買えるように、自動購入（clockautobuyy）が締切前に毎秒これを呼ぶ。
+  // busy のあいだは何もしないので、タイマーと二重に動くことはない
+  window.__oasisAutopilotTick = () => { if (!stopped) tick(false); };
 } catch (e) { log('起動できません: ' + esc(e.message), '#ef5350'); }
 })();

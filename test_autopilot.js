@@ -94,7 +94,7 @@ if (fs.existsSync(fxPath)) {
   const CFG = { N_SIM: 2000, USE_SIM: true, RACE_BUDGET: 300000, DAILY_BUDGET: 1800000, WIN_ON: true, WIN_PROBE: false };
   const ST = { spent: 0 }, log = () => {}, esc = s => s, fx = (v, d) => (+v).toFixed(d);
   const mNum = (k, d) => (M[k] != null ? +M[k] : d), bankroll = () => 2000000;
-  let gotCombo = null, gotWin = null, LAST_NOBET = null;
+  let gotCombo = null, gotWin = null, LAST_NOBET = null, PRED = null;
   const analyseTrifecta = async (sid, p, combo) => { gotCombo = combo; return { picks: [], cost: 0, cand: [] }; };
   const analyseWin = (sid, p, winP) => { gotWin = winP; return { picks: [], cost: 0 }; };
   let analyseRace; eval(fn.replace('async function analyseRace', 'analyseRace = async function'));

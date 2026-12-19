@@ -491,7 +491,6 @@ def horse_profile(h, dist, track, spec, same_species, scope_tbl=None):
     return dict(base=base, fx=fx, cost=cost, gamble=gamble, pos=pos, nz=nz, rec=rec, relief=relief, rfx=rfx, s_int=s_int[0], lowst_t=(lst_t[0] or LOWST_T), rocket=rocket[0])
 
 
-CURSE_KEY = 'gear_leader_curse'
 # 2026/12/07 18時〜: 首位の呪いの判定が 0m → 25m に。持ち馬がいるレースだけ timeline に 25m の行が入り、
 # 0〜25m / 25〜100m に分かれる（時間・消費は長さに比例、疲労補正は残り (距離−25)/100 区間で引く。R3359〜 全区間 ±1.5% で一致）。
 # 0m の同着の並び（start_rank）も pet_id 順ではなくなった（ランダム）。
@@ -890,9 +889,10 @@ class RaceSim:
         has = [(j, ((pm[:, j] != 1.0).any(1) | (pc[:, j] != 1.0))[None, :]) for j in range(len(POS_KINDS))]
         has = [(j, m) for j, m in has if m.any()]
         tb = rng.random((NS, H))                                             # 0m の同着の並び（12/07〜 ランダム。それまでは pet_id 順）
-        curse = np.array([CURSE_KEY in x['p_key'][POS_KINDS.index('lead')] for x in rows])
+        # 先頭の間の効果（首位の呪い 12/07〜・王冠過給「25m以降」）は 25m から判定する
+        curse = np.array([bool(x['p_key'][POS_KINDS.index('lead')]) for x in rows])
         rk = np.array([x['rocket'] for x in rows])
-        # 首位の呪い（12/07〜）かロケットスタート（12/10 23時〜）の持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける
+        # 先頭の間の効果（首位の呪い・王冠過給）かロケットスタート（12/10 23時〜）の持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける
         # （どちらも 25m から。timeline にも持ち馬がいるレースだけ 25m の行が入る）
         steps = ([(0, 0.0, 0.25), (0, 0.25, 0.75)] if curse.any() or (rk != 1.0).any() else [(0, 0.0, 1.0)]) + [(k, float(k), 1.0) for k in range(1, n)]
         st0 = st[:, 0, :] / np.c_[rk, np.ones(H), np.ones(H)]               # 0〜25m（ロケットスタートなし）

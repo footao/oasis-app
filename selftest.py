@@ -1064,7 +1064,7 @@ def regression_tests():
         _tls = [h.get('timeline') or [] for h in r['horses']]
         if not all(len(t) > 2 for t in _tls): continue
         _p60[0] += 1
-        _cur = any((h.get('equipment') or {}).get('effect_key') == rs_mod.CURSE_KEY for h in r['horses']) or (
+        _cur = any((it or {}).get('effect_label') in rs_mod.LEAD_LABELS for h in r['horses'] for it in (h.get('equipment'), h.get('charm'))) or (
             int(r['schedule_id']) >= 3397 and any({(h.get('equipment') or {}).get('effect_key'), h.get('passive_skill'), h.get('passive_skill_2')}
                                                 & {'gear_rocket_start', 'rocket_start'} for h in r['horses']))   # 12/10 23時〜 ロケットスタートも 25m から
         _p60[1] += _cur != (_tls[0][1]['meter'] == 25)
@@ -1089,6 +1089,10 @@ def regression_tests():
           and "const lead = h === i1 && !(split && qs === 0 && curse[h]);" in _model_js and 'pid[h] = randn.u();' in _model_js
           and "ln = split && k === 0 ? (sub ? 0.75 : 0.25) : 1;" in _model_js,
           f'12/07 18時〜 {_p60[0]}R: 25m の行と呪い持ちの不一致 {_p60[1]}・最初の2区間 {_p60[3]} で時間/疲労の式とずれ {_p60[2]}')
+    check('P61 締切直前は下見の予想を使い回し、ページのタイマーが止まっても自動購入から tick を呼べる',
+          'if (PRED && PRED.key === pkey)' in _ap and 'window.__oasisAutopilotTick = () => { if (!stopped) tick(false); };' in _ap
+          and 'window.__oasisHB = Date.now();' in _ap,
+          '12/16 13時・12/17 11時/15時: 締切13秒前の窓でページが止まり買い逃した')
     # P56: 二の脚（中盤開始後200m）は中盤の最初の2区間だけ。短距離 2/4・マイル 2/6・中距離 2/8・長距離 2/10
     _sg = dict(item_type='equipment', effect_key='gear_second_gear', effect_value=8.0, effect_label='二の脚', effect_description='中盤開始後200mのスピードが8%上昇')
     _sgv = {d: rs_mod.horse_profile(dict(speed=100.0, power=100.0, stamina=100.0, equipment=_sg), d, '芝', oc.default_spec(), False)['fx'] for d in rs_mod.NSEG}

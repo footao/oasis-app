@@ -928,7 +928,7 @@ const OasisModel = (() => {
     // 0m の同着の並びは 12/07 からランダム（それまでは pet_id 順）。回ごとに引き直す
     const pid = new Float64Array(H);
     // 首位の呪い（12/07〜）とロケットスタート（12/10 23時〜）は 25m から。持ち馬がいれば最初の100mを 0〜25m / 25〜100m に分ける（Python: steps）
-    const curse = prof.map(x => ((x.pos_nm || {}).lead || []).includes('首位の呪い'));
+    const curse = prof.map(x => ((x.pos_nm || {}).lead || []).length > 0);   // 先頭の間の効果（首位の呪い・王冠過給）
     const split = curse.some(Boolean) || prof.some(x => x.rocket !== 1);
     const rkB = S.rank_beta || [0, 0], rOrd = [...Array(horses.length).keys()], RM = new Float64Array(horses.length);
     // 1区間の消費 = clamp(乱数 × c0 × 発動中の実効ステの比, 下限, 上限)（Python: COST_MODE='clampdyn'）
